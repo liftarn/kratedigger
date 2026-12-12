@@ -54,11 +54,11 @@
 
             <StackPanel Spacing="4">
               <TextBlock Text="APPEARANCE" FontSize="11" Opacity="0.6" Margin="6,0,0,4" />
-              <Grid ColumnDefinitions="*,*,*" ColumnSpacing="4">
-                <Button Grid.Column="0" Content="Light" HorizontalAlignment="Stretch"
+              <Grid ColumnDefinitions="*,*,*">
+                <Button Grid.Column="0" Content="Light" HorizontalAlignment="Stretch" Margin="0,0,4,0"
                         Command="{Binding ApplyThemeCommand}"
                         CommandParameter="{x:Static models:ThemePreference.Light}" />
-                <Button Grid.Column="1" Content="Dark" HorizontalAlignment="Stretch"
+                <Button Grid.Column="1" Content="Dark" HorizontalAlignment="Stretch" Margin="0,0,4,0"
                         Command="{Binding ApplyThemeCommand}"
                         CommandParameter="{x:Static models:ThemePreference.Dark}" />
                 <Button Grid.Column="2" Content="OS" HorizontalAlignment="Stretch"
@@ -78,9 +78,9 @@
       <!-- Main Library Viewport -->
       <Grid Grid.Column="1" RowDefinitions="Auto,*" Margin="24">
         <StackPanel Grid.Row="0" Spacing="12" Margin="0,0,0,16">
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-            <TextBox Grid.Column="0" Text="{Binding SearchQuery}" Watermark="Filter by title, artist, or album..." />
-            <Button Grid.Column="1" Content="Select Folder" Click="OnSelectFolderClicked" />
+          <Grid ColumnDefinitions="*,Auto,Auto">
+            <TextBox Grid.Column="0" Margin="0,0,8,0" Text="{Binding SearchQuery}" Watermark="Filter by title, artist, or album..." />
+            <Button Grid.Column="1" Margin="0,0,8,0" Content="Select Folder" Click="OnSelectFolderClicked" />
             <Button Grid.Column="2" Content="Scan for Changes" Command="{Binding ScanFolderCommand}" />
           </Grid>
         </StackPanel>
@@ -88,12 +88,12 @@
         <ListBox Grid.Row="1" ItemsSource="{Binding Tracks}" DoubleTapped="OnTrackDoubleTapped">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="models:TrackItem">
-              <Grid ColumnDefinitions="*,180,180,70,70,130" ColumnSpacing="12" Margin="4,6">
-                <TextBlock Grid.Column="0" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                <TextBlock Grid.Column="1" Text="{Binding Artist}" Opacity="0.75" TextTrimming="CharacterEllipsis" />
-                <TextBlock Grid.Column="2" Text="{Binding Album}" Opacity="0.65" TextTrimming="CharacterEllipsis" />
-                <TextBlock Grid.Column="3" Text="{Binding Format}" FontFamily="Monospace" FontSize="12" />
-                <TextBlock Grid.Column="4" Text="{Binding PlayCount, StringFormat='{}{0} plays'}" FontFamily="Monospace" FontSize="12" />
+              <Grid ColumnDefinitions="*,180,180,70,70,130" Margin="4,6">
+                <TextBlock Grid.Column="0" Margin="0,0,12,0" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1" Margin="0,0,12,0" Text="{Binding Artist}" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="2" Margin="0,0,12,0" Text="{Binding Album}" Opacity="0.65" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="3" Margin="0,0,12,0" Text="{Binding Format}" FontFamily="Monospace" FontSize="12" />
+                <TextBlock Grid.Column="4" Margin="0,0,12,0" Text="{Binding PlayCount, StringFormat='{}{0} plays'}" FontFamily="Monospace" FontSize="12" />
                 <TextBlock Grid.Column="5" Text="{Binding LastPlayedAt, StringFormat='{}{0:g}'}" FontFamily="Monospace" FontSize="12" Opacity="0.7" />
               </Grid>
             </DataTemplate>
