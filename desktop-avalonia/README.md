@@ -1,10 +1,10 @@
-# KrateDigger Desktop (Avalonia UI / .NET 8)
+# KrateDigger
 
-Native desktop companion for KrateDigger supporting Windows (`win-x64`) and Linux (`linux-x64`) by default, with optional macOS (`osx-arm64`, `osx-x64`) builds.
+A desktop music player focused on listening to downloaded music files and statistics. Supporting Windows (`win-x64`) and Linux (`linux-x64`) by default, with optional macOS (`osx-arm64`, `osx-x64`) builds.
 
 ## Local Build
 
-Requires [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+Requires [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ```bash
 dotnet restore desktop-avalonia/KrateDigger.csproj
