@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using AetherAudio.Models;
+using KrateDigger.Models;
 
-namespace AetherAudio.Services;
+namespace KrateDigger.Services;
 
 public sealed class LibraryScannerService : IDisposable
 {

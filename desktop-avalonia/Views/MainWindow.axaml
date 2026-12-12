@@ -1,10 +1,10 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:vm="using:AetherAudio.ViewModels"
-        xmlns:models="using:AetherAudio.Models"
-        x:Class="AetherAudio.Views.MainWindow"
+        xmlns:vm="using:KrateDigger.ViewModels"
+        xmlns:models="using:KrateDigger.Models"
+        x:Class="KrateDigger.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="Kratedigger"
+        Title="KrateDigger"
         Width="1280" Height="820"
         MinWidth="960" MinHeight="640">
 

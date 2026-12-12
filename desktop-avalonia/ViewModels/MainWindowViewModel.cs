@@ -1,14 +1,14 @@
 using System;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
-using AetherAudio.Models;
-using AetherAudio.Services;
+using KrateDigger.Models;
+using KrateDigger.Services;
 using Avalonia;
 using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
-namespace AetherAudio.ViewModels;
+namespace KrateDigger.ViewModels;
 
 public partial class MainWindowViewModel : ObservableObject
 {

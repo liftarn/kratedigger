@@ -1,10 +1,10 @@
 using System;
 using System.Timers;
-using AetherAudio.Models;
+using KrateDigger.Models;
 using ManagedBass;
 using Timer = System.Timers.Timer;
 
-namespace AetherAudio.Services;
+namespace KrateDigger.Services;
 
 public sealed class AudioPlayerService : IDisposable
 {
@@ -49,7 +49,7 @@ public sealed class AudioPlayerService : IDisposable
             }
             catch (DllNotFoundException)
             {
-                throw new InvalidOperationException("Native BASS audio library (bass.dll / libbass.so / libbass.dylib) was not found next to Kratedigger.");
+                throw new InvalidOperationException("Native BASS audio library (bass.dll / libbass.so / libbass.dylib) was not found next to KrateDigger.");
             }
         }
 

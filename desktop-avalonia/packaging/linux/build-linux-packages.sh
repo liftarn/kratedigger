@@ -2,7 +2,6 @@
 set -euo pipefail
 
 VERSION="${1:-1.0.0}"
-# Sanitize version string for Debian/RPM (e.g. strip leading 'v' and replace hyphens with dots if needed)
 PKG_VERSION="${VERSION#v}"
 PKG_VERSION="${PKG_VERSION//-/.}"
 
@@ -11,14 +10,13 @@ OUT_DIR="dist-desktop"
 ICON_SVG="desktop-avalonia/Assets/kratedigger-app-icon.svg"
 DESKTOP_FILE="desktop-avalonia/packaging/linux/kratedigger.desktop"
 
-if [ ! -f "$PUBLISH_DIR/Kratedigger" ]; then
-  echo "Missing published binary at $PUBLISH_DIR/Kratedigger" >&2
+if [ ! -f "$PUBLISH_DIR/KrateDigger" ]; then
+  echo "Missing published binary at $PUBLISH_DIR/KrateDigger" >&2
   exit 1
 fi
 
 mkdir -p "$OUT_DIR"
 
-# Render 256x256 PNG icon if rsvg-convert is available
 ICON_PNG_TMP=""
 if command -v rsvg-convert >/dev/null 2>&1; then
   ICON_PNG_TMP="$(mktemp -t kratedigger-icon-XXXXXX.png)"
@@ -38,8 +36,8 @@ mkdir -p \
   "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
 
 cp -a "$PUBLISH_DIR/." "$DEB_ROOT/usr/lib/kratedigger/"
-chmod 0755 "$DEB_ROOT/usr/lib/kratedigger/Kratedigger"
-ln -s /usr/lib/kratedigger/Kratedigger "$DEB_ROOT/usr/bin/kratedigger"
+chmod 0755 "$DEB_ROOT/usr/lib/kratedigger/KrateDigger"
+ln -s /usr/lib/kratedigger/KrateDigger "$DEB_ROOT/usr/bin/kratedigger"
 
 install -m 0644 "$DESKTOP_FILE" "$DEB_ROOT/usr/share/applications/kratedigger.desktop"
 install -m 0644 "$ICON_SVG" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/kratedigger.svg"
@@ -59,7 +57,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_SIZE}
 Depends: libc6, libx11-6, libice6, libsm6, libfontconfig1
-Maintainer: Kratedigger Maintainers <noreply@kratedigger.local>
+Maintainer: KrateDigger Maintainers <noreply@kratedigger.local>
 Description: Directory-indexed music library, smart playlists, and scrobbler
  Cross-platform local music player and library manager supporting FLAC, MP3,
  OGG, and WAV with smart playlists, listening statistics, and Last.fm /
@@ -90,9 +88,9 @@ fi
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN/postrm"
 
-dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/Kratedigger-linux-x64.deb"
+dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/KrateDigger-linux-x64.deb"
 rm -rf "$DEB_ROOT"
-echo "Created $OUT_DIR/Kratedigger-linux-x64.deb"
+echo "Created $OUT_DIR/KrateDigger-linux-x64.deb"
 
 # ---------------------------------------------------------------------------
 # 2. Build Fedora/RHEL/openSUSE .rpm package (when rpmbuild is available)
@@ -109,8 +107,8 @@ if command -v rpmbuild >/dev/null 2>&1; then
     "$PKG_STAGE/usr/share/icons/hicolor/scalable/apps"
 
   cp -a "$PUBLISH_DIR/." "$PKG_STAGE/usr/lib/kratedigger/"
-  chmod 0755 "$PKG_STAGE/usr/lib/kratedigger/Kratedigger"
-  ln -s /usr/lib/kratedigger/Kratedigger "$PKG_STAGE/usr/bin/kratedigger"
+  chmod 0755 "$PKG_STAGE/usr/lib/kratedigger/KrateDigger"
+  ln -s /usr/lib/kratedigger/KrateDigger "$PKG_STAGE/usr/bin/kratedigger"
   install -m 0644 "$DESKTOP_FILE" "$PKG_STAGE/usr/share/applications/kratedigger.desktop"
   install -m 0644 "$ICON_SVG" "$PKG_STAGE/usr/share/icons/hicolor/scalable/apps/kratedigger.svg"
 
@@ -152,9 +150,9 @@ EOF
 
   rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/kratedigger.spec"
   RPM_BUILT="$(find "$RPM_TOP/RPMS" -name '*.rpm' | head -n 1)"
-  cp "$RPM_BUILT" "$OUT_DIR/Kratedigger-linux-x64.rpm"
+  cp "$RPM_BUILT" "$OUT_DIR/KrateDigger-linux-x64.rpm"
   rm -rf "$RPM_TOP"
-  echo "Created $OUT_DIR/Kratedigger-linux-x64.rpm"
+  echo "Created $OUT_DIR/KrateDigger-linux-x64.rpm"
 fi
 
 if [ -n "$ICON_PNG_TMP" ]; then

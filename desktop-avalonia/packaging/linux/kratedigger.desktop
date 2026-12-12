@@ -1,10 +1,10 @@
 [Desktop Entry]
-Name=Kratedigger
+Name=KrateDigger
 Comment=Directory-indexed local music library, playlists, and scrobbling
 Exec=/usr/bin/kratedigger %U
 Icon=kratedigger
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Music;Player;
-StartupWMClass=Kratedigger
+StartupWMClass=KrateDigger
 Keywords=Music;Audio;FLAC;MP3;Player;Scrobbler;

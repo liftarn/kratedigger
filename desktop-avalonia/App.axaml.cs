@@ -1,10 +1,10 @@
-using AetherAudio.ViewModels;
-using AetherAudio.Views;
+using KrateDigger.ViewModels;
+using KrateDigger.Views;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 
-namespace AetherAudio;
+namespace KrateDigger;
 
 public partial class App : Application
 {

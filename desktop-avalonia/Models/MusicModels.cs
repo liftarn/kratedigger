@@ -1,6 +1,6 @@
 using System;
 
-namespace AetherAudio.Models;
+namespace KrateDigger.Models;
 
 public enum AudioFormat
 {

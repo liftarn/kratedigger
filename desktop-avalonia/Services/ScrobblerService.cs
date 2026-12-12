@@ -7,9 +7,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using AetherAudio.Models;
+using KrateDigger.Models;
 
-namespace AetherAudio.Services;
+namespace KrateDigger.Services;
 
 public sealed class ScrobblerService
 {
@@ -24,7 +24,7 @@ public sealed class ScrobblerService
     {
         _db = db;
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("AetherAudio/1.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("KrateDigger/1.0");
     }
 
     private static string SignParams(IDictionary<string, string> parameters, string apiSecret)

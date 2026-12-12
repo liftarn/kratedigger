@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using AetherAudio.Models;
+using KrateDigger.Models;
 using Microsoft.Data.Sqlite;
 
-namespace AetherAudio.Services;
+namespace KrateDigger.Services;
 
 public sealed class DatabaseService
 {
@@ -13,9 +13,9 @@ public sealed class DatabaseService
     public DatabaseService(string? customDbPath = null)
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var dir = Path.Combine(appData, "AetherAudio");
+        var dir = Path.Combine(appData, "KrateDigger");
         Directory.CreateDirectory(dir);
-        var dbPath = customDbPath ?? Path.Combine(dir, "aether.db");
+        var dbPath = customDbPath ?? Path.Combine(dir, "kratedigger.db");
         _connectionString = $"Data Source={dbPath};Pooling=True";
         InitializeSchema();
     }

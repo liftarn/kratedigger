@@ -1,12 +1,12 @@
 using System.Linq;
-using AetherAudio.Models;
-using AetherAudio.ViewModels;
+using KrateDigger.Models;
+using KrateDigger.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 
-namespace AetherAudio.Views;
+namespace KrateDigger.Views;
 
 public partial class MainWindow : Window
 {
