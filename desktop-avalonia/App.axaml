@@ -282,6 +282,16 @@
       <Setter Property="Background" Value="{DynamicResource HoverBgBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
+    <Style Selector="Button.icon-btn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource HoverBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="Opacity" Value="0.8" />
+    </Style>
+    <Style Selector="Button.icon-btn:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+      <Setter Property="Opacity" Value="0.35" />
+    </Style>
     <Style Selector="Button.icon-btn.active">
       <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
     </Style>
@@ -291,17 +301,60 @@
     <Style Selector="Button.icon-btn:pointerover PathIcon">
       <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
+    <Style Selector="Button.icon-btn:disabled PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+    </Style>
     <Style Selector="Button.icon-btn.active PathIcon">
       <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
     </Style>
 
-    <!-- Transport Play/Pause Circle Button -->
+    <!-- Transport Icon Buttons (Shuffle / Prev / Next / Repeat — No Background) -->
+    <Style Selector="Button.transport-btn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.transport-btn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="Opacity" Value="0.8" />
+    </Style>
+    <Style Selector="Button.transport-btn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="Opacity" Value="0.65" />
+    </Style>
+    <Style Selector="Button.transport-btn:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="Opacity" Value="0.35" />
+    </Style>
+    <Style Selector="Button.transport-btn.active">
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.transport-btn PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+    </Style>
+    <Style Selector="Button.transport-btn:pointerover PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.transport-btn:disabled PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.transport-btn.active PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+    </Style>
+
+    <!-- Transport Play/Pause Button (Plain Icon, No Circle Background) -->
     <Style Selector="Button.play-circle">
-      <Setter Property="Width" Value="38" />
-      <Setter Property="Height" Value="38" />
-      <Setter Property="CornerRadius" Value="19" />
-      <Setter Property="Background" Value="{DynamicResource TransportPlayBgBrush}" />
-      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
+      <Setter Property="Width" Value="36" />
+      <Setter Property="Height" Value="36" />
+      <Setter Property="CornerRadius" Value="18" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -309,28 +362,31 @@
       <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.play-circle:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource TransportPlayBgBrush}" />
-      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
-      <Setter Property="Opacity" Value="0.9" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="Opacity" Value="0.75" />
     </Style>
     <Style Selector="Button.play-circle:pressed /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource TransportPlayBgBrush}" />
-      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
-      <Setter Property="Opacity" Value="0.8" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="Opacity" Value="0.6" />
     </Style>
     <Style Selector="Button.play-circle:disabled /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource TransportPlayBgBrush}" />
-      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
       <Setter Property="Opacity" Value="0.35" />
     </Style>
     <Style Selector="Button.play-circle PathIcon">
-      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
     <Style Selector="Button.play-circle:pointerover PathIcon">
-      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
     <Style Selector="Button.play-circle:pressed PathIcon">
-      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.play-circle:disabled PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
 
     <!-- Tab Pills (Statistics Period Tabs) -->

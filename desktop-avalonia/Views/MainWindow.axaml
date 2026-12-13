@@ -343,7 +343,7 @@
         <!-- Center: Playback Transport Controls & Seek Bar -->
         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" Margin="20,0">
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12" VerticalAlignment="Center">
-            <Button Classes="icon-btn"
+            <Button Classes="transport-btn"
                     Classes.active="{Binding IsShuffle}"
                     Command="{Binding ToggleShuffleCommand}"
                     ToolTip.Tip="Shuffle">
@@ -351,11 +351,12 @@
                         Data="M14.83,13.41L13.42,14.82L16.55,17.95L14.5,20H20V14.5L17.96,16.54L14.83,13.41M14.5,4L16.54,6.04L4,18.59L5.41,20L17.96,7.46L20,9.5V4M10.59,9.17L5.41,4L4,5.41L9.17,10.58L10.59,9.17Z" />
             </Button>
 
-            <Button Classes="icon-btn"
+            <Button Classes="transport-btn"
                     Command="{Binding PreviousTrackCommand}"
                     IsEnabled="{Binding HasCurrentTrack}"
                     ToolTip.Tip="Previous">
               <PathIcon Width="16" Height="16"
+                        Foreground="{DynamicResource TextPrimaryBrush}"
                         Data="M6,18V6H8V18H6M9.5,12L18,6V18L9.5,12Z" />
             </Button>
 
@@ -365,26 +366,27 @@
                     ToolTip.Tip="Play / Pause">
               <Panel>
                 <PathIcon IsVisible="{Binding !IsPlaying}"
-                          Width="16" Height="16"
+                          Width="20" Height="20"
                           Margin="2,0,0,0"
-                          Foreground="{DynamicResource TransportPlayFgBrush}"
+                          Foreground="{DynamicResource TextPrimaryBrush}"
                           Data="M8,5.14V19.14L19,12.14L8,5.14Z" />
                 <PathIcon IsVisible="{Binding IsPlaying}"
-                          Width="16" Height="16"
-                          Foreground="{DynamicResource TransportPlayFgBrush}"
+                          Width="20" Height="20"
+                          Foreground="{DynamicResource TextPrimaryBrush}"
                           Data="M14,19H18V5H14M6,19H10V5H6V19Z" />
               </Panel>
             </Button>
 
-            <Button Classes="icon-btn"
+            <Button Classes="transport-btn"
                     Command="{Binding NextTrackCommand}"
                     IsEnabled="{Binding HasCurrentTrack}"
                     ToolTip.Tip="Next">
               <PathIcon Width="16" Height="16"
+                        Foreground="{DynamicResource TextPrimaryBrush}"
                         Data="M16,18H18V6H16M6,18L14.5,12L6,6V18Z" />
             </Button>
 
-            <Button Classes="icon-btn"
+            <Button Classes="transport-btn"
                     Classes.active="{Binding IsRepeatActive}"
                     Command="{Binding CycleRepeatCommand}"
                     ToolTip.Tip="{Binding RepeatTooltip}">
