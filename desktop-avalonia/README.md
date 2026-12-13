@@ -11,10 +11,16 @@ dotnet restore desktop-avalonia/KrateDigger.csproj
 dotnet build desktop-avalonia/KrateDigger.csproj -c Release
 ```
 
-To publish a self-contained single-file executable:
+To publish a self-contained single-file executable (bundles the .NET 10 runtime):
 
 ```bash
 dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/win-x64
+```
+
+Or publish a much smaller framework-dependent build (requires [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) installed):
+
+```bash
+dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish/win-x64-dotnet10
 ```
 
 Replace `win-x64` with `linux-x64`, `osx-arm64`, or `osx-x64` as needed.
@@ -23,11 +29,11 @@ Replace `win-x64` with `linux-x64`, `osx-arm64`, or `osx-x64` as needed.
 
 ## Building & Publishing via GitHub Actions
 
-The workflow at `.github/workflows/build-desktop.yml` builds Windows and Linux artifacts automatically on pushes, PRs, and `v*` tags:
+The workflow at `.github/workflows/build-desktop.yml` builds both **self-contained** (standalone, no runtime required) and **framework-dependent (`-dotnet10`)** (smaller download, requires .NET 10) packages automatically on pushes, PRs, and `v*` tags:
 
-- **Windows (`win-x64`)**: `KrateDigger-win-x64-setup.exe` (Inno Setup installer) + `KrateDigger-win-x64.zip`
-- **Linux (`linux-x64`)**: `KrateDigger-linux-x64.deb` (Debian/Ubuntu/Mint), `KrateDigger-linux-x64.rpm` (Fedora/RHEL/openSUSE) + `KrateDigger-linux-x64.tar.gz`
-- **macOS (optional)**: Not built by default. To include `KrateDigger-osx-arm64.tar.gz` and `KrateDigger-osx-x64.tar.gz`, open **Actions -> Build and Release Desktop App -> Run workflow** and check **Include macOS builds**.
+- **Windows (`win-x64`)**: `KrateDigger-win-x64-setup.exe` + `KrateDigger-win-x64.zip` (and smaller `-dotnet10` equivalents in `desktop-win-x64-dotnet10`)
+- **Linux (`linux-x64`)**: `KrateDigger-linux-x64.deb`, `KrateDigger-linux-x64.rpm`, `KrateDigger-linux-x64.tar.gz` (and smaller `-dotnet10` equivalents in `desktop-linux-x64-dotnet10`)
+- **macOS (optional)**: Not built by default. To include `KrateDigger-osx-arm64.tar.gz` and `KrateDigger-osx-x64.tar.gz` (plus `-dotnet10` variants), open **Actions -> Build and Release Desktop App -> Run workflow** and check **Include macOS builds**.
 
 - **GitHub Release**: Tag and push a release version to automatically attach Windows and Linux installers and archives to a GitHub Release:
 

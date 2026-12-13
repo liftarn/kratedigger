@@ -8,6 +8,9 @@
 #ifndef OutputDir
   #define OutputDir "..\..\dist-desktop"
 #endif
+#ifndef OutputBaseFilename
+  #define OutputBaseFilename "KrateDigger-win-x64-setup"
+#endif
 
 [Setup]
 AppId={{8F6C2B4D-7A1E-4D39-9E55-12C8B6C9A301}
@@ -20,12 +23,13 @@ AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#OutputDir}
-OutputBaseFilename=KrateDigger-win-x64-setup
+OutputBaseFilename={#OutputBaseFilename}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+SetupIconFile=..\..\Assets\kratedigger.ico
 UninstallDisplayIcon={app}\KrateDigger.exe
 
 [Languages]

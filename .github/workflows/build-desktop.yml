@@ -36,9 +36,11 @@ jobs:
           - os: windows-latest
             rid: win-x64
             archive: KrateDigger-win-x64.zip
+            archive_dotnet10: KrateDigger-win-x64-dotnet10.zip
           - os: ubuntu-latest
             rid: linux-x64
             archive: KrateDigger-linux-x64.tar.gz
+            archive_dotnet10: KrateDigger-linux-x64-dotnet10.tar.gz
 
     steps:
       - name: Checkout repository
@@ -55,12 +57,18 @@ jobs:
       - name: Publish self-contained binary (${{ matrix.rid }})
         run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}
 
-      - name: Package Windows archive and setup installer
+      - name: Publish framework-dependent (.NET 10) binary (${{ matrix.rid }})
+        run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}-dotnet10
+
+      - name: Package Windows archives and setup installers
         if: matrix.rid == 'win-x64'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
+          New-Item -ItemType Directory -Force -Path dist-desktop-dotnet10 | Out-Null
+
           Compress-Archive -Path publish/${{ matrix.rid }}/* -DestinationPath dist-desktop/${{ matrix.archive }} -Force
+          Compress-Archive -Path publish/${{ matrix.rid }}-dotnet10/* -DestinationPath dist-desktop-dotnet10/${{ matrix.archive_dotnet10 }} -Force
 
           $ver = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "1.0.0" }
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
@@ -71,30 +79,46 @@ jobs:
             choco install innosetup -y --no-progress
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          $srcDir = (Resolve-Path "publish/${{ matrix.rid }}").Path
-          $outDir = (Resolve-Path "dist-desktop").Path
-          & $iscc "/DAppVersion=$ver" "/DSourceDir=$srcDir" "/DOutputDir=$outDir" "desktop-avalonia\packaging\windows\KrateDigger.iss"
+
+          $srcStandalone = (Resolve-Path "publish/${{ matrix.rid }}").Path
+          $outStandalone = (Resolve-Path "dist-desktop").Path
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$srcStandalone" "/DOutputDir=$outStandalone" "/DOutputBaseFilename=KrateDigger-win-x64-setup" "desktop-avalonia\packaging\windows\KrateDigger.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package Linux archive, .deb, and .rpm installers
+          $srcDotnet = (Resolve-Path "publish/${{ matrix.rid }}-dotnet10").Path
+          $outDotnet = (Resolve-Path "dist-desktop-dotnet10").Path
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$srcDotnet" "/DOutputDir=$outDotnet" "/DOutputBaseFilename=KrateDigger-win-x64-dotnet10-setup" "desktop-avalonia\packaging\windows\KrateDigger.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Linux archives, .deb, and .rpm installers
         if: matrix.rid == 'linux-x64'
         shell: bash
         run: |
-          mkdir -p dist-desktop
+          mkdir -p dist-desktop dist-desktop-dotnet10
           tar -czf dist-desktop/${{ matrix.archive }} -C publish/${{ matrix.rid }} .
+          tar -czf dist-desktop-dotnet10/${{ matrix.archive_dotnet10 }} -C publish/${{ matrix.rid }}-dotnet10 .
+
           sudo apt-get update
           sudo apt-get install -y rpm librsvg2-bin
           VER="1.0.0"
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
-          bash desktop-avalonia/packaging/linux/build-linux-packages.sh "$VER"
+          bash desktop-avalonia/packaging/linux/build-linux-packages.sh "$VER" "publish/${{ matrix.rid }}" "dist-desktop" ""
+          bash desktop-avalonia/packaging/linux/build-linux-packages.sh "$VER" "publish/${{ matrix.rid }}-dotnet10" "dist-desktop-dotnet10" "-dotnet10"
 
-      - name: Upload build artifacts
+      - name: Upload self-contained build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.rid }}
           path: dist-desktop/*
+          if-no-files-found: error
+
+      - name: Upload framework-dependent (.NET 10) build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.rid }}-dotnet10
+          path: dist-desktop-dotnet10/*
           if-no-files-found: error
 
   build-macos:
@@ -107,8 +131,10 @@ jobs:
         include:
           - rid: osx-arm64
             archive: KrateDigger-osx-arm64.tar.gz
+            archive_dotnet10: KrateDigger-osx-arm64-dotnet10.tar.gz
           - rid: osx-x64
             archive: KrateDigger-osx-x64.tar.gz
+            archive_dotnet10: KrateDigger-osx-x64-dotnet10.tar.gz
 
     steps:
       - name: Checkout repository
@@ -125,17 +151,28 @@ jobs:
       - name: Publish self-contained binary (${{ matrix.rid }})
         run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}
 
-      - name: Package macOS archive
+      - name: Publish framework-dependent (.NET 10) binary (${{ matrix.rid }})
+        run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}-dotnet10
+
+      - name: Package macOS archives
         shell: bash
         run: |
-          mkdir -p dist-desktop
+          mkdir -p dist-desktop dist-desktop-dotnet10
           tar -czf dist-desktop/${{ matrix.archive }} -C publish/${{ matrix.rid }} .
+          tar -czf dist-desktop-dotnet10/${{ matrix.archive_dotnet10 }} -C publish/${{ matrix.rid }}-dotnet10 .
 
-      - name: Upload macOS build artifacts
+      - name: Upload self-contained macOS build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.rid }}
           path: dist-desktop/*
+          if-no-files-found: error
+
+      - name: Upload framework-dependent (.NET 10) macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.rid }}-dotnet10
+          path: dist-desktop-dotnet10/*
           if-no-files-found: error
 
   release:

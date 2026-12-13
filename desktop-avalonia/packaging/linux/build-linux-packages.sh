@@ -5,8 +5,9 @@ VERSION="${1:-1.0.0}"
 PKG_VERSION="${VERSION#v}"
 PKG_VERSION="${PKG_VERSION//-/.}"
 
-PUBLISH_DIR="publish/linux-x64"
-OUT_DIR="dist-desktop"
+PUBLISH_DIR="${2:-publish/linux-x64}"
+OUT_DIR="${3:-dist-desktop}"
+SUFFIX="${4:-}"
 ICON_SVG="desktop-avalonia/Assets/kratedigger-app-icon.svg"
 DESKTOP_FILE="desktop-avalonia/packaging/linux/kratedigger.desktop"
 
@@ -88,9 +89,9 @@ fi
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN/postrm"
 
-dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/KrateDigger-linux-x64.deb"
+dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/KrateDigger-linux-x64${SUFFIX}.deb"
 rm -rf "$DEB_ROOT"
-echo "Created $OUT_DIR/KrateDigger-linux-x64.deb"
+echo "Created $OUT_DIR/KrateDigger-linux-x64${SUFFIX}.deb"
 
 # ---------------------------------------------------------------------------
 # 2. Build Fedora/RHEL/openSUSE .rpm package (when rpmbuild is available)
@@ -150,9 +151,9 @@ EOF
 
   rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/kratedigger.spec"
   RPM_BUILT="$(find "$RPM_TOP/RPMS" -name '*.rpm' | head -n 1)"
-  cp "$RPM_BUILT" "$OUT_DIR/KrateDigger-linux-x64.rpm"
+  cp "$RPM_BUILT" "$OUT_DIR/KrateDigger-linux-x64${SUFFIX}.rpm"
   rm -rf "$RPM_TOP"
-  echo "Created $OUT_DIR/KrateDigger-linux-x64.rpm"
+  echo "Created $OUT_DIR/KrateDigger-linux-x64${SUFFIX}.rpm"
 fi
 
 if [ -n "$ICON_PNG_TMP" ]; then

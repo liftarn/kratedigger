@@ -6,6 +6,7 @@
         x:Class="KrateDigger.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="KrateDigger"
+        Icon="avares://KrateDigger/Assets/kratedigger.ico"
         Width="1360" Height="860"
         MinWidth="1024" MinHeight="660"
         FontFamily="Inter, Segoe UI, sans-serif"
@@ -366,9 +367,11 @@
                 <PathIcon IsVisible="{Binding !IsPlaying}"
                           Width="16" Height="16"
                           Margin="2,0,0,0"
+                          Foreground="{DynamicResource TransportPlayFgBrush}"
                           Data="M8,5.14V19.14L19,12.14L8,5.14Z" />
                 <PathIcon IsVisible="{Binding IsPlaying}"
                           Width="16" Height="16"
+                          Foreground="{DynamicResource TransportPlayFgBrush}"
                           Data="M14,19H18V5H14M6,19H10V5H6V19Z" />
               </Panel>
             </Button>

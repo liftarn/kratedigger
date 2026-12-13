@@ -20,11 +20,11 @@ The native desktop project lives in [`desktop-avalonia/`](desktop-avalonia/READM
 
 ### GitHub Actions Builds & Releases
 
-The workflow in [`.github/workflows/build-desktop.yml`](.github/workflows/build-desktop.yml) builds desktop installers and portable archives automatically on pushes, pull requests, and `v*` tags:
+The workflow in [`.github/workflows/build-desktop.yml`](.github/workflows/build-desktop.yml) builds both **standalone** (self-contained) and **smaller `-dotnet10`** (requires .NET 10 Runtime) packages automatically on pushes, pull requests, and `v*` tags:
 
-- **Windows (`win-x64`)**: `KrateDigger-win-x64-setup.exe` (Inno Setup installer) and `KrateDigger-win-x64.zip`
-- **Linux (`linux-x64`)**: `KrateDigger-linux-x64.deb` (Debian/Ubuntu/Mint), `KrateDigger-linux-x64.rpm` (Fedora/RHEL/openSUSE), and `KrateDigger-linux-x64.tar.gz`
-- **macOS (optional)**: Excluded from standard builds. Open **Actions -> Build and Release Desktop App -> Run workflow** and enable **Include macOS builds** to generate `KrateDigger-osx-arm64.tar.gz` and `KrateDigger-osx-x64.tar.gz`.
+- **Windows (`win-x64`)**: `KrateDigger-win-x64-setup.exe` and `KrateDigger-win-x64.zip` (plus smaller `-dotnet10` variants)
+- **Linux (`linux-x64`)**: `KrateDigger-linux-x64.deb`, `KrateDigger-linux-x64.rpm`, and `KrateDigger-linux-x64.tar.gz` (plus smaller `-dotnet10` variants)
+- **macOS (optional)**: Excluded from standard builds. Open **Actions -> Build and Release Desktop App -> Run workflow** and enable **Include macOS builds** to generate `KrateDigger-osx-arm64.tar.gz` and `KrateDigger-osx-x64.tar.gz` (plus `-dotnet10` variants).
 
 To publish a GitHub Release with attached Windows and Linux installers:
 
