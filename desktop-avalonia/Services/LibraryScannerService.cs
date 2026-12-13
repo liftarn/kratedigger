@@ -15,6 +15,7 @@ public sealed class LibraryScannerService : IDisposable
     };
 
     private readonly DatabaseService _db;
+    private readonly SemaphoreSlim _scanLock = new(1, 1);
     private FileSystemWatcher? _watcher;
 
     public event Action<SyncSummary>? DirectorySynced;
@@ -33,44 +34,52 @@ public sealed class LibraryScannerService : IDisposable
             return new SyncSummary(0, 0, 0, 0, 0);
         }
 
-        return await Task.Run(() =>
+        await _scanLock.WaitAsync(ct);
+        try
         {
-            var fingerprints = _db.GetFingerprints();
-            var presentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var upserts = new List<TrackItem>();
-
-            foreach (var filePath in Directory.EnumerateFiles(directoryPath, "*.*", SearchOption.AllDirectories))
+            return await Task.Run(() =>
             {
-                ct.ThrowIfCancellationRequested();
-                var ext = Path.GetExtension(filePath);
-                if (!SupportedExtensions.Contains(ext)) continue;
+                var fingerprints = _db.GetFingerprints();
+                var presentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var upserts = new List<TrackItem>();
 
-                presentPaths.Add(filePath);
-                var info = new FileInfo(filePath);
-                var mtime = info.LastWriteTimeUtc.Ticks;
-                var size = info.Length;
-
-                if (fingerprints.TryGetValue(filePath, out var existing) &&
-                    !existing.Missing &&
-                    existing.FileMtimeUtcTicks == mtime &&
-                    existing.FileSize == size)
+                foreach (var filePath in Directory.EnumerateFiles(directoryPath, "*.*", SearchOption.AllDirectories))
                 {
-                    continue;
+                    ct.ThrowIfCancellationRequested();
+                    var ext = Path.GetExtension(filePath);
+                    if (!SupportedExtensions.Contains(ext)) continue;
+
+                    presentPaths.Add(filePath);
+                    var info = new FileInfo(filePath);
+                    var mtime = info.LastWriteTimeUtc.Ticks;
+                    var size = info.Length;
+
+                    if (fingerprints.TryGetValue(filePath, out var existing) &&
+                        !existing.Missing &&
+                        existing.FileMtimeUtcTicks == mtime &&
+                        existing.FileSize == size)
+                    {
+                        continue;
+                    }
+
+                    upserts.Add(ReadTrackMetadata(filePath, info, ext));
                 }
 
-                upserts.Add(ReadTrackMetadata(filePath, info, ext));
-            }
-
-            var summary = _db.SyncTracks(upserts, presentPaths, fullScan: true);
-            _db.SetSetting("music_directory", directoryPath);
-            DirectorySynced?.Invoke(summary);
-            return summary;
-        }, ct);
+                var summary = _db.SyncTracks(upserts, presentPaths, fullScan: true);
+                _db.SetSetting("music_directory", directoryPath);
+                DirectorySynced?.Invoke(summary);
+                return summary;
+            }, ct);
+        }
+        finally
+        {
+            _scanLock.Release();
+        }
     }
 
     public void StartWatching(string directoryPath)
     {
-        _watcher?.Dispose();
+        StopWatching();
         if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath)) return;
 
         _watcher = new FileSystemWatcher(directoryPath)
@@ -79,11 +88,33 @@ public sealed class LibraryScannerService : IDisposable
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
         };
 
-        _watcher.Created += async (_, _) => await ScanDirectoryAsync(directoryPath);
-        _watcher.Changed += async (_, _) => await ScanDirectoryAsync(directoryPath);
-        _watcher.Deleted += async (_, _) => await ScanDirectoryAsync(directoryPath);
-        _watcher.Renamed += async (_, _) => await ScanDirectoryAsync(directoryPath);
+        _watcher.Created += async (_, _) => await SafeScanAsync(directoryPath);
+        _watcher.Changed += async (_, _) => await SafeScanAsync(directoryPath);
+        _watcher.Deleted += async (_, _) => await SafeScanAsync(directoryPath);
+        _watcher.Renamed += async (_, _) => await SafeScanAsync(directoryPath);
         _watcher.EnableRaisingEvents = true;
+    }
+
+    public void StopWatching()
+    {
+        if (_watcher is not null)
+        {
+            _watcher.EnableRaisingEvents = false;
+            _watcher.Dispose();
+            _watcher = null;
+        }
+    }
+
+    private async Task SafeScanAsync(string directoryPath)
+    {
+        try
+        {
+            await ScanDirectoryAsync(directoryPath);
+        }
+        catch
+        {
+            // Watcher scans are best-effort
+        }
     }
 
     private static TrackItem ReadTrackMetadata(string filePath, FileInfo info, string ext)
@@ -147,6 +178,7 @@ public sealed class LibraryScannerService : IDisposable
 
     public void Dispose()
     {
-        _watcher?.Dispose();
+        StopWatching();
+        _scanLock.Dispose();
     }
 }

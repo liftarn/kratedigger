@@ -42,7 +42,7 @@ dotnet restore desktop-avalonia/KrateDigger.csproj
 dotnet build desktop-avalonia/KrateDigger.csproj -c Release
 ```
 
-> **Audio Engine Note:** Playback uses ManagedBass. Place `bass.dll` (Windows) or `libbass.so` (Linux) next to the compiled `KrateDigger` executable when running locally.
+> **Audio Engine Note:** Playback uses `SoundFlow` (with bundled native `miniaudio` audio backends) and `NVorbis` for MP3, FLAC, OGG, and WAV support out of the box.
 
 ## Web App Development
 

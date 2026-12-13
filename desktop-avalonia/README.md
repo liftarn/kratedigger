@@ -19,7 +19,7 @@ dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r win-x64 --self-
 
 Replace `win-x64` with `linux-x64`, `osx-arm64`, or `osx-x64` as needed.
 
-> **Audio Engine Note:** Playback uses ManagedBass (`ManagedBass` 3.1.1). Place the platform BASS native library (`bass.dll` on Windows, `libbass.so` on Linux, or `libbass.dylib` on macOS) in the same directory as the `KrateDigger` executable when distributing or running locally.
+> **Audio Engine Note:** Playback uses `SoundFlow` (1.4.2, with bundled cross-platform native `miniaudio` binaries) and `NVorbis` for MP3, FLAC, OGG, and WAV support out of the box—no separate native libraries need to be installed manually.
 
 ## Building & Publishing via GitHub Actions
 

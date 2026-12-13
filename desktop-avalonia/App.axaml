@@ -1,8 +1,377 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="KrateDigger.App"
-             RequestedThemeVariant="Default">
+             RequestedThemeVariant="Dark">
+
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <!-- Light Mode Palette (matches src/index.css + Tailwind light tokens) -->
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="WindowBgBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="SidebarBgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="TransportBgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="DrawerBgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="CardBgBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ElevatedBgBrush" Color="#F1F5F9" />
+          <SolidColorBrush x:Key="HoverBgBrush" Color="#E2E8F0" />
+          <SolidColorBrush x:Key="ActiveNavBgBrush" Color="#1F4F46E5" />
+          <SolidColorBrush x:Key="ActiveNavBorderBrush" Color="#386366F1" />
+          <SolidColorBrush x:Key="ActiveNavFgBrush" Color="#4338CA" />
+          <SolidColorBrush x:Key="ActiveRowBgBrush" Color="#146366F1" />
+          <SolidColorBrush x:Key="HairlineBrush" Color="#E2E8F0" />
+          <SolidColorBrush x:Key="SubtleBorderBrush" Color="#CBD5E1" />
+          <SolidColorBrush x:Key="InputBgBrush" Color="#F1F5F9" />
+          <SolidColorBrush x:Key="InputBorderBrush" Color="#CBD5E1" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#0F172A" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#475569" />
+          <SolidColorBrush x:Key="TextMutedBrush" Color="#64748B" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#4F46E5" />
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#4338CA" />
+          <SolidColorBrush x:Key="AccentTextBrush" Color="#4F46E5" />
+          <SolidColorBrush x:Key="TransportPlayBgBrush" Color="#0F172A" />
+          <SolidColorBrush x:Key="TransportPlayFgBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="SecondaryPillBgBrush" Color="#E2E8F0" />
+          <SolidColorBrush x:Key="SecondaryPillHoverBrush" Color="#CBD5E1" />
+          <SolidColorBrush x:Key="SliderTrackBgBrush" Color="#CBD5E1" />
+          <SolidColorBrush x:Key="TabBarBgBrush" Color="#F1F5F9" />
+          <SolidColorBrush x:Key="TabActiveBgBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="StatusOkBgBrush" Color="#1A10B981" />
+          <SolidColorBrush x:Key="StatusOkFgBrush" Color="#047857" />
+          <SolidColorBrush x:Key="StatusErrBgBrush" Color="#1AF43F5E" />
+          <SolidColorBrush x:Key="StatusErrFgBrush" Color="#BE123C" />
+          <LinearGradientBrush x:Key="HeroGradientBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#166366F1" Offset="0" />
+            <GradientStop Color="#066366F1" Offset="0.55" />
+            <GradientStop Color="#00FFFFFF" Offset="1" />
+          </LinearGradientBrush>
+        </ResourceDictionary>
+
+        <!-- Dark Mode Palette (Obsidian Studio matching src/index.css + dark:#111322/#0D0E15/#151728) -->
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="WindowBgBrush" Color="#111322" />
+          <SolidColorBrush x:Key="SidebarBgBrush" Color="#0D0E15" />
+          <SolidColorBrush x:Key="TransportBgBrush" Color="#0D0E15" />
+          <SolidColorBrush x:Key="DrawerBgBrush" Color="#0F111B" />
+          <SolidColorBrush x:Key="CardBgBrush" Color="#151728" />
+          <SolidColorBrush x:Key="ElevatedBgBrush" Color="#161829" />
+          <SolidColorBrush x:Key="HoverBgBrush" Color="#0DFFFFFF" />
+          <SolidColorBrush x:Key="ActiveNavBgBrush" Color="#14FFFFFF" />
+          <SolidColorBrush x:Key="ActiveNavBorderBrush" Color="#16FFFFFF" />
+          <SolidColorBrush x:Key="ActiveNavFgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="ActiveRowBgBrush" Color="#126366F1" />
+          <SolidColorBrush x:Key="HairlineBrush" Color="#14FFFFFF" />
+          <SolidColorBrush x:Key="SubtleBorderBrush" Color="#1FFFFFFF" />
+          <SolidColorBrush x:Key="InputBgBrush" Color="#0CFFFFFF" />
+          <SolidColorBrush x:Key="InputBorderBrush" Color="#1CFFFFFF" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#CBD5E1" />
+          <SolidColorBrush x:Key="TextMutedBrush" Color="#94A3B8" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#6366F1" />
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#4F46E5" />
+          <SolidColorBrush x:Key="AccentTextBrush" Color="#818CF8" />
+          <SolidColorBrush x:Key="TransportPlayBgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="TransportPlayFgBrush" Color="#090D16" />
+          <SolidColorBrush x:Key="SecondaryPillBgBrush" Color="#16FFFFFF" />
+          <SolidColorBrush x:Key="SecondaryPillHoverBrush" Color="#24FFFFFF" />
+          <SolidColorBrush x:Key="SliderTrackBgBrush" Color="#24FFFFFF" />
+          <SolidColorBrush x:Key="TabBarBgBrush" Color="#0AFFFFFF" />
+          <SolidColorBrush x:Key="TabActiveBgBrush" Color="#1E2136" />
+          <SolidColorBrush x:Key="StatusOkBgBrush" Color="#1E10B981" />
+          <SolidColorBrush x:Key="StatusOkFgBrush" Color="#6EE7B7" />
+          <SolidColorBrush x:Key="StatusErrBgBrush" Color="#1EF43F5E" />
+          <SolidColorBrush x:Key="StatusErrFgBrush" Color="#FDA4AF" />
+          <LinearGradientBrush x:Key="HeroGradientBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#801E1B4B" Offset="0" />
+            <GradientStop Color="#99141730" Offset="0.55" />
+            <GradientStop Color="#00111322" Offset="1" />
+          </LinearGradientBrush>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+
+      <LinearGradientBrush x:Key="BrandIconGradient" StartPoint="0%,0%" EndPoint="100%,100%">
+        <GradientStop Color="#6366F1" Offset="0" />
+        <GradientStop Color="#7C3AED" Offset="1" />
+      </LinearGradientBrush>
+
+      <LinearGradientBrush x:Key="CrateArtworkGradient" StartPoint="0%,0%" EndPoint="100%,100%">
+        <GradientStop Color="#CC4F46E5" Offset="0" />
+        <GradientStop Color="#FF0F172A" Offset="0.52" />
+        <GradientStop Color="#B3E11D48" Offset="1" />
+      </LinearGradientBrush>
+    </ResourceDictionary>
+  </Application.Resources>
+
   <Application.Styles>
     <FluentTheme />
+
+    <!-- Global Window & Text defaults -->
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{DynamicResource WindowBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <!-- Sidebar Navigation Item -->
+    <Style Selector="Button.nav-btn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.nav-btn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource HoverBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.nav-btn.active">
+      <Setter Property="Background" Value="{DynamicResource ActiveNavBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ActiveNavBorderBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource ActiveNavFgBrush}" />
+    </Style>
+    <Style Selector="Button.nav-btn.active /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ActiveNavBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ActiveNavBorderBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource ActiveNavFgBrush}" />
+    </Style>
+
+    <!-- Primary Indigo Pill Button -->
+    <Style Selector="Button.pill-primary">
+      <Setter Property="Background" Value="#4F46E5" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="20" />
+      <Setter Property="Padding" Value="20,10" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.pill-primary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#6366F1" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.pill-primary:disabled /template/ ContentPresenter">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+
+    <!-- Secondary Pill Button -->
+    <Style Selector="Button.pill-secondary">
+      <Setter Property="Background" Value="{DynamicResource SecondaryPillBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="20" />
+      <Setter Property="Padding" Value="18,10" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.pill-secondary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SecondaryPillHoverBrush}" />
+    </Style>
+    <Style Selector="Button.pill-secondary:disabled /template/ ContentPresenter">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+
+    <!-- Rectangular Action Buttons (Settings / Save / Test) -->
+    <Style Selector="Button.btn-primary">
+      <Setter Property="Background" Value="#4F46E5" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="14,8" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.btn-primary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#6366F1" />
+    </Style>
+    <Style Selector="Button.btn-primary:disabled /template/ ContentPresenter">
+      <Setter Property="Opacity" Value="0.5" />
+    </Style>
+
+    <Style Selector="Button.btn-secondary">
+      <Setter Property="Background" Value="{DynamicResource SecondaryPillBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="14,8" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.btn-secondary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SecondaryPillHoverBrush}" />
+    </Style>
+    <Style Selector="Button.btn-secondary:disabled /template/ ContentPresenter">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+
+    <Style Selector="Button.btn-danger-ghost">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#F43F5E" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.btn-danger-ghost:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1AF43F5E" />
+    </Style>
+
+    <Style Selector="Button.btn-danger">
+      <Setter Property="Background" Value="#E11D48" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="12,6" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.btn-danger:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#F43F5E" />
+    </Style>
+
+    <!-- Ghost / Icon Buttons -->
+    <Style Selector="Button.icon-btn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.icon-btn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource HoverBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.icon-btn.active">
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+    </Style>
+
+    <!-- Transport Play/Pause Circle Button -->
+    <Style Selector="Button.play-circle">
+      <Setter Property="Width" Value="38" />
+      <Setter Property="Height" Value="38" />
+      <Setter Property="CornerRadius" Value="19" />
+      <Setter Property="Background" Value="{DynamicResource TransportPlayBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TransportPlayFgBrush}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.play-circle:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource TransportPlayBgBrush}" />
+      <Setter Property="Opacity" Value="0.9" />
+    </Style>
+    <Style Selector="Button.play-circle:disabled /template/ ContentPresenter">
+      <Setter Property="Opacity" Value="0.35" />
+    </Style>
+
+    <!-- Tab Pills (Statistics Period Tabs) -->
+    <Style Selector="Button.tab-pill">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="14,6" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.tab-pill:pointerover /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.tab-pill.active">
+      <Setter Property="Background" Value="{DynamicResource TabActiveBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.tab-pill.active /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource TabActiveBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <!-- Theme Selector Card Buttons -->
+    <Style Selector="Button.theme-card">
+      <Setter Property="Background" Value="{DynamicResource InputBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SubtleBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="16" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.theme-card.active">
+      <Setter Property="Background" Value="#1A6366F1" />
+      <Setter Property="BorderBrush" Value="#6366F1" />
+    </Style>
+    <Style Selector="Button.theme-card.active /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1A6366F1" />
+      <Setter Property="BorderBrush" Value="#6366F1" />
+    </Style>
+
+    <!-- Table Header Sort Buttons -->
+    <Style Selector="Button.col-header">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.col-header:pointerover /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <!-- Inputs -->
+    <Style Selector="TextBox.krate-input">
+      <Setter Property="Background" Value="{DynamicResource InputBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource InputBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+
+    <!-- Track ListBox (no grey rectangle default!) -->
+    <Style Selector="ListBox.krate-list">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ListBox.krate-list ListBoxItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="ListBox.krate-list ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource HoverBgBrush}" />
+    </Style>
+    <Style Selector="ListBox.krate-list ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ActiveRowBgBrush}" />
+    </Style>
+
+    <!-- Sleek Transport Slider -->
+    <Style Selector="Slider.krate-slider">
+      <Setter Property="Minimum" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
   </Application.Styles>
 </Application>

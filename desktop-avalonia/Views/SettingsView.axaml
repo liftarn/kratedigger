@@ -1,0 +1,400 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:KrateDigger.ViewModels"
+             xmlns:models="using:KrateDigger.Models"
+             x:Class="KrateDigger.Views.SettingsView"
+             x:DataType="vm:MainWindowViewModel">
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="32,26,32,36" Spacing="24" MaxWidth="1040" HorizontalAlignment="Left">
+      <!-- Page Header -->
+      <StackPanel Spacing="6">
+        <TextBlock Text="Settings &amp; Scrobbling"
+                   FontSize="30"
+                   FontWeight="Bold" />
+        <TextBlock Text="Configure theme preferences, local music folder indexing, and scrobble integrations."
+                   FontSize="13.5"
+                   Foreground="{DynamicResource TextMutedBrush}" />
+      </StackPanel>
+
+      <!-- Appearance Card -->
+      <Border Background="{DynamicResource CardBgBrush}"
+              BorderBrush="{DynamicResource HairlineBrush}"
+              BorderThickness="1"
+              CornerRadius="16"
+              Padding="24">
+        <StackPanel Spacing="16">
+          <StackPanel Spacing="4">
+            <TextBlock Text="Appearance" FontSize="17" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding ResolvedThemeSubtitle}"
+                       FontSize="12.5"
+                       Foreground="{DynamicResource TextMutedBrush}" />
+          </StackPanel>
+
+          <Grid ColumnDefinitions="*,*,*">
+            <Button Grid.Column="0"
+                    Classes="theme-card"
+                    Classes.active="{Binding IsLightTheme}"
+                    Margin="0,0,10,0"
+                    Command="{Binding ApplyThemeCommand}"
+                    CommandParameter="{x:Static models:ThemePreference.Light}">
+              <StackPanel Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <PathIcon Width="16" Height="16"
+                            Foreground="#F59E0B"
+                            Data="M12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,2L14.39,5.42C13.65,5.15 12.84,5 12,5C11.16,5 10.35,5.15 9.61,5.42L12,2M3.34,7L7.5,6.65C6.9,7.16 6.36,7.78 5.94,8.5C5.5,9.24 5.25,10 5.11,10.79L3.34,7M3.36,17L5.12,13.23C5.26,14 5.53,14.78 5.95,15.5C6.37,16.24 6.91,16.86 7.5,17.37L3.36,17M20.65,7L18.88,10.79C18.74,10 18.47,9.23 18.05,8.5C17.63,7.78 17.1,7.15 16.5,6.64L20.65,7M20.64,17L16.5,17.36C17.09,16.85 17.62,16.22 18.04,15.5C18.46,14.77 18.73,14 18.87,13.21L20.64,17M12,22L9.59,18.56C10.33,18.83 11.14,19 12,19C12.82,19 13.63,18.83 14.37,18.56L12,22Z" />
+                  <TextBlock Text="Light" FontSize="14" FontWeight="SemiBold" />
+                </StackPanel>
+                <TextBlock Text="Crisp studio daylight surface"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+
+            <Button Grid.Column="1"
+                    Classes="theme-card"
+                    Classes.active="{Binding IsDarkTheme}"
+                    Margin="5,0,5,0"
+                    Command="{Binding ApplyThemeCommand}"
+                    CommandParameter="{x:Static models:ThemePreference.Dark}">
+              <StackPanel Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <PathIcon Width="16" Height="16"
+                            Foreground="{DynamicResource AccentTextBrush}"
+                            Data="M17.75,4.09L15.22,6.03L16.13,9.09L13.5,7.28L10.87,9.09L11.78,6.03L9.25,4.09L12.44,4L13.5,1L14.56,4L17.75,4.09M21.25,11L19.61,12.25L20.2,14.23L18.5,13.06L16.8,14.23L17.39,12.25L15.75,11L17.81,10.95L18.5,9L19.19,10.95L21.25,11M18.97,15.95C19.8,15.87 20.69,17.05 20.16,17.8C19.84,18.25 19.5,18.67 19.08,19.07C15.17,23 8.84,23 4.94,19.07C1.03,15.17 1.03,8.83 4.94,4.93C5.34,4.53 5.76,4.17 6.21,3.85C6.96,3.32 8.14,4.21 8.06,5.04C7.79,7.9 8.75,10.87 10.95,13.06C13.14,15.26 16.1,16.22 18.97,15.95Z" />
+                  <TextBlock Text="Dark" FontSize="14" FontWeight="SemiBold" />
+                </StackPanel>
+                <TextBlock Text="Obsidian low-glare studio"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+
+            <Button Grid.Column="2"
+                    Classes="theme-card"
+                    Classes.active="{Binding IsSystemTheme}"
+                    Margin="10,0,0,0"
+                    Command="{Binding ApplyThemeCommand}"
+                    CommandParameter="{x:Static models:ThemePreference.System}">
+              <StackPanel Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <PathIcon Width="16" Height="16"
+                            Foreground="#10B981"
+                            Data="M21,16H3V4H21M21,2H3C1.89,2 1,2.89 1,4V16A2,2 0 0,0 3,18H10V20H8V22H16V20H14V18H21A2,2 0 0,0 23,16V4C23,2.89 22.1,2 21,2Z" />
+                  <TextBlock Text="Follow System" FontSize="14" FontWeight="SemiBold" />
+                </StackPanel>
+                <TextBlock Text="Sync with OS appearance"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- Music Directory & Change Detection -->
+      <Border Background="{DynamicResource CardBgBrush}"
+              BorderBrush="{DynamicResource HairlineBrush}"
+              BorderThickness="1"
+              CornerRadius="16"
+              Padding="24">
+        <StackPanel Spacing="16">
+          <StackPanel Spacing="4">
+            <TextBlock Text="Music Directory &amp; Change Detection" FontSize="17" FontWeight="SemiBold" />
+            <TextBlock Text="Tracks are scanned natively using local file paths, sizes, modified times, and embedded cover artwork."
+                       FontSize="12.5"
+                       Foreground="{DynamicResource TextMutedBrush}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+
+          <Border Background="{DynamicResource InputBgBrush}"
+                  BorderBrush="{DynamicResource HairlineBrush}"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="16">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Indexed Folder" FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding IndexedDirectoryDisplay}" FontFamily="Monospace" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" MaxWidth="560" TextTrimming="CharacterEllipsis" />
+              </Grid>
+              <Border Height="1" Background="{DynamicResource HairlineBrush}" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Last Synced" FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding LastSyncedDisplay}" FontFamily="Monospace" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+              </Grid>
+              <Border Height="1" Background="{DynamicResource HairlineBrush}" />
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                  <TextBlock Text="Scan automatically on app launch" FontSize="13" FontWeight="Medium" />
+                  <TextBlock Text="Detects newly added, updated, or deleted audio files and watches for changes."
+                             FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
+                </StackPanel>
+                <ToggleSwitch Grid.Column="1"
+                              IsChecked="{Binding ScanOnStartup, Mode=TwoWay}"
+                              OnContent=""
+                              OffContent=""
+                              VerticalAlignment="Center" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+            <Button Grid.Column="0"
+                    Classes="btn-primary"
+                    Margin="0,0,10,0"
+                    Click="OnSelectFolderClicked">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <PathIcon Width="14" Height="14" Data="M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z" />
+                <TextBlock Text="Select Music Folder" Foreground="#FFFFFF" FontWeight="SemiBold" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
+            <Button Grid.Column="1"
+                    Classes="btn-secondary"
+                    Command="{Binding ScanFolderCommand}"
+                    IsEnabled="{Binding HasIndexedDirectory}">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <PathIcon Width="14" Height="14" Data="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                <TextBlock Text="Scan for Changes Now" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
+            <Panel Grid.Column="3" VerticalAlignment="Center">
+              <Button IsVisible="{Binding !ConfirmClearLibrary}"
+                      Classes="btn-danger-ghost"
+                      Command="{Binding RequestClearLibraryCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <PathIcon Width="14" Height="14" Foreground="#F43F5E"
+                            Data="M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z" />
+                  <TextBlock Text="Reset Library" Foreground="#F43F5E" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <StackPanel IsVisible="{Binding ConfirmClearLibrary}" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Text="Clear all indexed data?" FontSize="12" Foreground="#F43F5E" VerticalAlignment="Center" />
+                <Button Classes="btn-danger" Content="Confirm" Command="{Binding ClearLibraryCommand}" />
+                <Button Classes="btn-secondary" Content="Cancel" Command="{Binding CancelClearLibraryCommand}" />
+              </StackPanel>
+            </Panel>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- Scrobbling Integrations -->
+      <StackPanel Spacing="14">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Scrobbling Configuration" FontSize="18" FontWeight="SemiBold" />
+          <TextBlock Text="Connect Last.fm, Libre.fm, and ListenBrainz. Threshold-verified listens are sent automatically or queued offline."
+                     FontSize="12.5"
+                     Foreground="{DynamicResource TextMutedBrush}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
+        <ItemsControl ItemsSource="{Binding ScrobbleProviders}" Margin="-7,0">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <UniformGrid Columns="3" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="models:ScrobbleProviderCardState">
+              <Border Margin="7"
+                      Background="{DynamicResource CardBgBrush}"
+                      BorderBrush="{DynamicResource HairlineBrush}"
+                      BorderThickness="1"
+                      CornerRadius="16"
+                      Padding="20">
+                <StackPanel Spacing="12">
+                  <!-- Card Header -->
+                  <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,8,0">
+                      <TextBlock Text="{Binding DisplayName}" FontSize="16" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding EndpointHint}" FontSize="11" FontFamily="Monospace"
+                                 Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1"
+                                  IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                  OnContent=""
+                                  OffContent=""
+                                  Tag="{Binding}"
+                                  Click="OnToggleProviderClicked" />
+                  </Grid>
+
+                  <!-- Username -->
+                  <StackPanel Spacing="4">
+                    <TextBlock Text="Username" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                    <TextBox Classes="krate-input" Text="{Binding Username}" Watermark="Account username" />
+                  </StackPanel>
+
+                  <!-- ListenBrainz Fields -->
+                  <StackPanel IsVisible="{Binding IsListenBrainz}" Spacing="4">
+                    <TextBlock Text="User Token" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                    <TextBox Classes="krate-input"
+                             PasswordChar="•"
+                             Text="{Binding UserToken}"
+                             Watermark="{Binding TokenPlaceholder}" />
+                  </StackPanel>
+
+                  <!-- Last.fm / Libre.fm Fields -->
+                  <StackPanel IsVisible="{Binding IsScrobbleApi}" Spacing="10">
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="API Key" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      <TextBox Classes="krate-input" Text="{Binding ApiKey}" Watermark="Application API key" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="API Secret" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      <TextBox Classes="krate-input"
+                               PasswordChar="•"
+                               Text="{Binding ApiSecret}"
+                               Watermark="{Binding SecretPlaceholder}" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Session Key" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      <TextBox Classes="krate-input"
+                               PasswordChar="•"
+                               Text="{Binding SessionKey}"
+                               Watermark="{Binding SessionPlaceholder}" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Authorize Session (Account Password)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBox Grid.Column="0"
+                                 Classes="krate-input"
+                                 Margin="0,0,8,0"
+                                 PasswordChar="•"
+                                 Text="{Binding AuthPassword}"
+                                 Watermark="Password (not saved)" />
+                        <Button Grid.Column="1"
+                                Classes="btn-secondary"
+                                Content="Authorize"
+                                Tag="{Binding}"
+                                Click="OnAuthorizeProviderClicked" />
+                      </Grid>
+                    </StackPanel>
+                  </StackPanel>
+
+                  <!-- Inline Status Banner -->
+                  <Border IsVisible="{Binding StatusIsOk}"
+                          Background="{DynamicResource StatusOkBgBrush}"
+                          CornerRadius="8"
+                          Padding="10,7">
+                    <TextBlock Text="{Binding StatusText}"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource StatusOkFgBrush}"
+                               TextWrapping="Wrap" />
+                  </Border>
+                  <Border IsVisible="{Binding StatusIsError}"
+                          Background="{DynamicResource StatusErrBgBrush}"
+                          CornerRadius="8"
+                          Padding="10,7">
+                    <TextBlock Text="{Binding StatusText}"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource StatusErrFgBrush}"
+                               TextWrapping="Wrap" />
+                  </Border>
+
+                  <!-- Card Actions -->
+                  <Grid ColumnDefinitions="*,*">
+                    <Button Grid.Column="0"
+                            Classes="btn-primary"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Center"
+                            Margin="0,0,5,0"
+                            Content="Save"
+                            Tag="{Binding}"
+                            Click="OnSaveProviderClicked" />
+                    <Button Grid.Column="1"
+                            Classes="btn-secondary"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Center"
+                            Margin="5,0,0,0"
+                            Content="Test"
+                            Tag="{Binding}"
+                            Click="OnTestProviderClicked" />
+                  </Grid>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+
+      <!-- Scrobble Queue & Submission Log -->
+      <Border Background="{DynamicResource CardBgBrush}"
+              BorderBrush="{DynamicResource HairlineBrush}"
+              BorderThickness="1"
+              CornerRadius="16"
+              ClipToBounds="True">
+        <StackPanel>
+          <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="24,16">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <TextBlock Text="Scrobble Queue &amp; Submission Log" FontSize="16" FontWeight="SemiBold" />
+                <TextBlock Text="Tracks that reach playback threshold are persisted and delivered to enabled services."
+                           FontSize="12"
+                           Foreground="{DynamicResource TextMutedBrush}" />
+              </StackPanel>
+              <Button Grid.Column="1"
+                      Classes="btn-secondary"
+                      Content="{Binding RetryButtonLabel}"
+                      Command="{Binding RetryScrobblesCommand}"
+                      IsEnabled="{Binding CanRetryScrobbles}"
+                      VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+
+          <TextBlock IsVisible="{Binding NoScrobbleQueue}"
+                     Text="No scrobble events recorded yet. Play any track past its threshold to generate submissions."
+                     FontSize="13"
+                     Foreground="{DynamicResource TextMutedBrush}"
+                     Margin="24,24" />
+
+          <StackPanel IsVisible="{Binding HasScrobbleQueue}">
+            <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="24,10">
+              <Grid ColumnDefinitions="105,*,140,95,180">
+                <TextBlock Grid.Column="0" Text="SERVICE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+                <TextBlock Grid.Column="1" Text="TRACK" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+                <TextBlock Grid.Column="2" Text="LISTENED AT" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+                <TextBlock Grid.Column="3" Text="STATUS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+                <TextBlock Grid.Column="4" Text="DETAILS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+              </Grid>
+            </Border>
+
+            <ItemsControl ItemsSource="{Binding ScrobbleQueue}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:ScrobbleQueueEntry">
+                  <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="24,11">
+                    <Grid ColumnDefinitions="105,*,140,95,180">
+                      <TextBlock Grid.Column="0" Margin="0,0,8,0" Text="{Binding ProviderLabel}" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Margin="0,0,10,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="2" Margin="0,0,8,0" Text="{Binding ListenedAtLabel}" FontFamily="Monospace" FontSize="11.5"
+                                 Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                      <Panel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <Border IsVisible="{Binding IsSent}" Background="{DynamicResource StatusOkBgBrush}" CornerRadius="6" Padding="8,3">
+                          <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource StatusOkFgBrush}" />
+                        </Border>
+                        <Border IsVisible="{Binding IsFailed}" Background="{DynamicResource StatusErrBgBrush}" CornerRadius="6" Padding="8,3">
+                          <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource StatusErrFgBrush}" />
+                        </Border>
+                        <Border IsVisible="{Binding IsPending}" Background="{DynamicResource ElevatedBgBrush}" CornerRadius="6" Padding="8,3">
+                          <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                        </Border>
+                      </Panel>
+                      <TextBlock Grid.Column="4" Text="{Binding DetailsLabel}" FontSize="11.5"
+                                 Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

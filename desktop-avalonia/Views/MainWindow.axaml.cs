@@ -1,10 +1,8 @@
-using System.Linq;
-using KrateDigger.Models;
-using KrateDigger.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Platform.Storage;
+using KrateDigger.Models;
+using KrateDigger.ViewModels;
 
 namespace KrateDigger.Views;
 
@@ -15,27 +13,36 @@ public partial class MainWindow : Window
         InitializeComponent();
     }
 
-    private async void OnSelectFolderClicked(object? sender, RoutedEventArgs e)
+    private void OnPlaylistClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        if (sender is Control { Tag: PlaylistItem playlist })
         {
-            Title = "Select Music Directory",
-            AllowMultiple = false
-        });
-        var folder = folders.FirstOrDefault();
-        if (folder is not null)
-        {
-            await vm.ScanFolderAsync(folder.Path.LocalPath);
+            vm.SelectPlaylist(playlist);
         }
     }
 
-    private async void OnTrackDoubleTapped(object? sender, TappedEventArgs e)
+    private void OnDeletePlaylistClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is ListBox lb && lb.SelectedItem is TrackItem track)
+        if (sender is Control { Tag: PlaylistItem playlist })
         {
-            await vm.PlayTrackAsync(track);
+            vm.DeletePlaylist(playlist);
+        }
+    }
+
+    private void OnNewPlaylistKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (e.Key == Key.Enter)
+        {
+            vm.CreatePlaylist();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            vm.ToggleCreatePlaylist();
+            e.Handled = true;
         }
     }
 }

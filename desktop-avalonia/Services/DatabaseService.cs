@@ -65,6 +65,21 @@ public sealed class DatabaseService
                 duration_listened_sec REAL NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS playlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                color_dot TEXT NOT NULL DEFAULT '#6366f1',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_tracks (
+                playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL DEFAULT 0,
+                added_at TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, track_id)
+            );
+
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -97,9 +112,11 @@ public sealed class DatabaseService
                 created_at TEXT NOT NULL
             );
 
-            INSERT OR IGNORE INTO app_settings (key, value) VALUES ('theme_mode', 'System');
+            INSERT OR IGNORE INTO app_settings (key, value) VALUES ('theme_mode', 'Dark');
             INSERT OR IGNORE INTO app_settings (key, value) VALUES ('music_directory', '');
             INSERT OR IGNORE INTO app_settings (key, value) VALUES ('scan_on_startup', 'true');
+            INSERT OR IGNORE INTO app_settings (key, value) VALUES ('last_indexed_at', '');
+            INSERT OR IGNORE INTO app_settings (key, value) VALUES ('volume', '0.85');
             INSERT OR IGNORE INTO scrobble_providers (id, display_name) VALUES ('LastFm', 'Last.fm');
             INSERT OR IGNORE INTO scrobble_providers (id, display_name) VALUES ('LibreFm', 'Libre.fm');
             INSERT OR IGNORE INTO scrobble_providers (id, display_name) VALUES ('ListenBrainz', 'ListenBrainz');
@@ -275,11 +292,82 @@ public sealed class DatabaseService
         }
 
         tx.Commit();
+        SetSetting("last_indexed_at", now);
         var unchanged = Math.Max(0, presentPaths.Count - added - updated - restored);
         return new SyncSummary(added, updated, restored, markedMissing, unchanged);
     }
 
-    public List<TrackItem> GetTracks(SmartPlaylistType playlistType, string? searchQuery = null)
+    public SmartPlaylistCounts GetSmartCounts()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT
+                COUNT(*) FILTER (WHERE missing = 0) AS library_count,
+                COUNT(*) FILTER (WHERE missing = 0 AND play_count = 0) AS never_played,
+                COUNT(*) FILTER (WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL) AS forgotten,
+                COUNT(*) FILTER (WHERE missing = 0 AND last_played_at IS NOT NULL) AS recently_played,
+                COUNT(*) FILTER (WHERE missing = 0 AND is_liked = 1) AS loved
+            FROM tracks";
+
+        using var r = cmd.ExecuteReader();
+        if (r.Read())
+        {
+            var recent = Math.Min(100, r.GetInt32(3));
+            return new SmartPlaylistCounts(
+                r.GetInt32(0),
+                r.GetInt32(1),
+                r.GetInt32(2),
+                recent,
+                r.GetInt32(4));
+        }
+        return new SmartPlaylistCounts(0, 0, 0, 0, 0);
+    }
+
+    private static string ResolveOrderBy(SortColumn sortColumn, bool sortAsc, string defaultOrder)
+    {
+        if (sortColumn == SortColumn.Default) return defaultOrder;
+        var dir = sortAsc ? "ASC" : "DESC";
+        return sortColumn switch
+        {
+            SortColumn.Title => $"title COLLATE NOCASE {dir}, artist COLLATE NOCASE ASC",
+            SortColumn.Artist => $"artist COLLATE NOCASE {dir}, album COLLATE NOCASE ASC, COALESCE(track_number, 9999) ASC",
+            SortColumn.Album => $"album COLLATE NOCASE {dir}, COALESCE(track_number, 9999) ASC, title COLLATE NOCASE ASC",
+            SortColumn.Format => $"format {dir}, title COLLATE NOCASE ASC",
+            SortColumn.PlayCount => $"play_count {dir}, title COLLATE NOCASE ASC",
+            SortColumn.LastPlayedAt => $"COALESCE(last_played_at, '') {dir}, title COLLATE NOCASE ASC",
+            SortColumn.DurationSeconds => $"duration_sec {dir}, title COLLATE NOCASE ASC",
+            _ => defaultOrder
+        };
+    }
+
+    private static TrackItem ReadTrackRow(SqliteDataReader r) => new()
+    {
+        Id = r.GetInt64(0),
+        FilePath = r.GetString(1),
+        FileName = r.GetString(2),
+        FileMtimeUtcTicks = r.GetInt64(3),
+        FileSize = r.GetInt64(4),
+        Title = r.GetString(5),
+        Artist = r.GetString(6),
+        Album = r.GetString(7),
+        TrackNumber = r.IsDBNull(8) ? null : r.GetInt32(8),
+        DurationSeconds = r.GetDouble(9),
+        Format = Enum.TryParse<AudioFormat>(r.GetString(10), true, out var fmt) ? fmt : AudioFormat.MP3,
+        SampleRate = r.IsDBNull(11) ? null : r.GetInt32(11),
+        BitDepth = r.IsDBNull(12) ? null : r.GetInt32(12),
+        CoverArtBytes = r.IsDBNull(13) ? null : (byte[])r[13],
+        IsLiked = r.GetInt32(14) == 1,
+        PlayCount = r.GetInt32(15),
+        LastPlayedAt = r.IsDBNull(16) ? null : DateTimeOffset.Parse(r.GetString(16)),
+        Missing = r.GetInt32(17) == 1
+    };
+
+    public List<TrackItem> GetTracks(
+        SmartPlaylistType playlistType,
+        string? searchQuery = null,
+        SortColumn sortColumn = SortColumn.Default,
+        bool sortAsc = true)
     {
         var whereClause = playlistType switch
         {
@@ -290,13 +378,16 @@ public sealed class DatabaseService
             _ => "missing = 0"
         };
 
-        var orderClause = playlistType switch
+        var defaultOrder = playlistType switch
         {
             SmartPlaylistType.ForgottenTracks => "last_played_at ASC, play_count ASC",
-            SmartPlaylistType.RecentlyPlayed => "last_played_at DESC LIMIT 100",
-            SmartPlaylistType.LovedTracks => "COALESCE(last_played_at, indexed_at) DESC, title ASC",
-            _ => "artist ASC, album ASC, COALESCE(track_number, 9999) ASC, title ASC"
+            SmartPlaylistType.RecentlyPlayed => "last_played_at DESC",
+            SmartPlaylistType.LovedTracks => "COALESCE(last_played_at, indexed_at) DESC, title COLLATE NOCASE ASC",
+            _ => "artist COLLATE NOCASE ASC, album COLLATE NOCASE ASC, COALESCE(track_number, 9999) ASC, title COLLATE NOCASE ASC"
         };
+
+        var orderClause = ResolveOrderBy(sortColumn, sortAsc, defaultOrder);
+        var limitClause = playlistType == SmartPlaylistType.RecentlyPlayed ? "LIMIT 100" : "";
 
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -313,35 +404,130 @@ public sealed class DatabaseService
                    is_liked, play_count, last_played_at, missing
             FROM tracks
             WHERE {whereClause}
+            ORDER BY {orderClause}
+            {limitClause}";
+
+        var list = new List<TrackItem>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(ReadTrackRow(r));
+        }
+        return list;
+    }
+
+    public List<TrackItem> GetPlaylistTracks(
+        long playlistId,
+        string? searchQuery = null,
+        SortColumn sortColumn = SortColumn.Default,
+        bool sortAsc = true)
+    {
+        var whereClause = "pt.playlist_id = $pid AND t.missing = 0";
+        var orderClause = ResolveOrderBy(sortColumn, sortAsc, "pt.position ASC, pt.added_at ASC");
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.Parameters.AddWithValue("$pid", playlistId);
+
+        if (!string.IsNullOrWhiteSpace(searchQuery))
+        {
+            whereClause += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
+            cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+        }
+
+        cmd.CommandText = $@"
+            SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
+                   t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, t.cover_art,
+                   t.is_liked, t.play_count, t.last_played_at, t.missing
+            FROM playlist_tracks pt
+            JOIN tracks t ON t.id = pt.track_id
+            WHERE {whereClause}
             ORDER BY {orderClause}";
 
         var list = new List<TrackItem>();
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
-            list.Add(new TrackItem
+            list.Add(ReadTrackRow(r));
+        }
+        return list;
+    }
+
+    public List<PlaylistItem> GetPlaylists()
+    {
+        var list = new List<PlaylistItem>();
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT p.id, p.name, p.color_dot,
+                   (SELECT COUNT(*) FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = p.id AND t.missing = 0) AS track_count
+            FROM playlists p
+            ORDER BY p.id ASC";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new PlaylistItem
             {
                 Id = r.GetInt64(0),
-                FilePath = r.GetString(1),
-                FileName = r.GetString(2),
-                FileMtimeUtcTicks = r.GetInt64(3),
-                FileSize = r.GetInt64(4),
-                Title = r.GetString(5),
-                Artist = r.GetString(6),
-                Album = r.GetString(7),
-                TrackNumber = r.IsDBNull(8) ? null : r.GetInt32(8),
-                DurationSeconds = r.GetDouble(9),
-                Format = Enum.TryParse<AudioFormat>(r.GetString(10), true, out var fmt) ? fmt : AudioFormat.MP3,
-                SampleRate = r.IsDBNull(11) ? null : r.GetInt32(11),
-                BitDepth = r.IsDBNull(12) ? null : r.GetInt32(12),
-                CoverArtBytes = r.IsDBNull(13) ? null : (byte[])r[13],
-                IsLiked = r.GetInt32(14) == 1,
-                PlayCount = r.GetInt32(15),
-                LastPlayedAt = r.IsDBNull(16) ? null : DateTimeOffset.Parse(r.GetString(16)),
-                Missing = r.GetInt32(17) == 1
+                Name = r.GetString(1),
+                ColorDot = r.GetString(2),
+                TrackCount = r.GetInt32(3)
             });
         }
         return list;
+    }
+
+    public PlaylistItem CreatePlaylist(string name, string colorDot)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO playlists (name, color_dot, created_at)
+            VALUES ($name, $dot, $now);
+            SELECT last_insert_rowid();";
+        cmd.Parameters.AddWithValue("$name", name.Trim());
+        cmd.Parameters.AddWithValue("$dot", colorDot);
+        cmd.Parameters.AddWithValue("$now", now);
+        var id = Convert.ToInt64(cmd.ExecuteScalar());
+        return new PlaylistItem { Id = id, Name = name.Trim(), ColorDot = colorDot, TrackCount = 0 };
+    }
+
+    public void DeletePlaylist(long playlistId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM playlists WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", playlistId);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void AddTrackToPlaylist(long playlistId, long trackId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at)
+            VALUES (
+                $pid,
+                $tid,
+                COALESCE((SELECT MAX(position) + 1 FROM playlist_tracks WHERE playlist_id = $pid), 0),
+                $now
+            )";
+        cmd.Parameters.AddWithValue("$pid", playlistId);
+        cmd.Parameters.AddWithValue("$tid", trackId);
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public void RemoveTrackFromPlaylist(long playlistId, long trackId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM playlist_tracks WHERE playlist_id = $pid AND track_id = $tid";
+        cmd.Parameters.AddWithValue("$pid", playlistId);
+        cmd.Parameters.AddWithValue("$tid", trackId);
+        cmd.ExecuteNonQuery();
     }
 
     public void RecordPlay(long trackId, double listenedSeconds)
@@ -377,13 +563,236 @@ public sealed class DatabaseService
         tx.Commit();
     }
 
-    public void ToggleLike(long trackId)
+    public bool ToggleLike(long trackId)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "UPDATE tracks SET is_liked = CASE WHEN is_liked = 1 THEN 0 ELSE 1 END WHERE id = $id";
+        cmd.CommandText = @"
+            UPDATE tracks SET is_liked = CASE WHEN is_liked = 1 THEN 0 ELSE 1 END WHERE id = $id;
+            SELECT is_liked FROM tracks WHERE id = $id;";
         cmd.Parameters.AddWithValue("$id", trackId);
+        return Convert.ToInt32(cmd.ExecuteScalar()) == 1;
+    }
+
+    public void ClearLibrary()
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            DELETE FROM playlist_tracks;
+            DELETE FROM play_events;
+            DELETE FROM tracks;
+            UPDATE app_settings SET value = '' WHERE key IN ('music_directory', 'last_indexed_at');";
         cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public LibraryStatsSummary GetStatistics(StatsPeriod period)
+    {
+        var summary = new LibraryStatsSummary();
+        string? cutoffIso = period switch
+        {
+            StatsPeriod.Weekly => DateTimeOffset.UtcNow.AddDays(-7).ToString("O"),
+            StatsPeriod.Monthly => DateTimeOffset.UtcNow.AddDays(-30).ToString("O"),
+            StatsPeriod.Yearly => DateTimeOffset.UtcNow.AddDays(-365).ToString("O"),
+            _ => null
+        };
+
+        using var conn = OpenConnection();
+
+        using (var totalsCmd = conn.CreateCommand())
+        {
+            totalsCmd.CommandText = @"
+                SELECT
+                    COUNT(*) FILTER (WHERE missing = 0),
+                    COALESCE(SUM(play_count) FILTER (WHERE missing = 0), 0),
+                    COUNT(*) FILTER (WHERE missing = 0 AND play_count = 0),
+                    COUNT(*) FILTER (WHERE missing = 0 AND is_liked = 1),
+                    COALESCE((SELECT SUM(duration_listened_sec) FROM play_events), 0)
+                FROM tracks";
+            using var r = totalsCmd.ExecuteReader();
+            if (r.Read())
+            {
+                summary.TotalTracks = r.GetInt32(0);
+                summary.TotalPlays = r.GetInt32(1);
+                summary.NeverPlayedCount = r.GetInt32(2);
+                summary.LovedCount = r.GetInt32(3);
+                summary.TotalListeningSeconds = r.GetDouble(4);
+            }
+        }
+
+        if (cutoffIso is null)
+        {
+            // Total period uses cumulative track play_count
+            using (var aCmd = conn.CreateCommand())
+            {
+                aCmd.CommandText = @"
+                    SELECT artist, SUM(play_count) AS plays, COUNT(*) AS track_count
+                    FROM tracks
+                    WHERE missing = 0 AND play_count > 0
+                    GROUP BY artist
+                    ORDER BY plays DESC, artist COLLATE NOCASE ASC
+                    LIMIT 10";
+                using var r = aCmd.ExecuteReader();
+                int rank = 1;
+                while (r.Read())
+                {
+                    summary.TopArtists.Add(new ArtistStatItem
+                    {
+                        Rank = rank++,
+                        Artist = r.GetString(0),
+                        PlayCount = r.GetInt32(1),
+                        TrackCount = r.GetInt32(2)
+                    });
+                }
+            }
+
+            using (var alCmd = conn.CreateCommand())
+            {
+                alCmd.CommandText = @"
+                    SELECT album, artist, SUM(play_count) AS plays, MAX(cover_art) AS cover_art
+                    FROM tracks
+                    WHERE missing = 0 AND play_count > 0
+                    GROUP BY album, artist
+                    ORDER BY plays DESC, album COLLATE NOCASE ASC
+                    LIMIT 10";
+                using var r = alCmd.ExecuteReader();
+                int rank = 1;
+                while (r.Read())
+                {
+                    summary.TopAlbums.Add(new AlbumStatItem
+                    {
+                        Rank = rank++,
+                        Album = r.GetString(0),
+                        Artist = r.GetString(1),
+                        PlayCount = r.GetInt32(2),
+                        CoverArtBytes = r.IsDBNull(3) ? null : (byte[])r[3]
+                    });
+                }
+            }
+
+            using (var tCmd = conn.CreateCommand())
+            {
+                tCmd.CommandText = @"
+                    SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
+                           track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
+                           is_liked, play_count, last_played_at, missing
+                    FROM tracks
+                    WHERE missing = 0 AND play_count > 0
+                    ORDER BY play_count DESC, last_played_at DESC
+                    LIMIT 10";
+                using var r = tCmd.ExecuteReader();
+                int rank = 1;
+                while (r.Read())
+                {
+                    var item = ReadTrackRow(r);
+                    item.IndexNumber = rank++;
+                    summary.TopTracks.Add(item);
+                }
+            }
+        }
+        else
+        {
+            using (var aCmd = conn.CreateCommand())
+            {
+                aCmd.CommandText = @"
+                    SELECT t.artist, COUNT(pe.id) AS plays, COUNT(DISTINCT t.id) AS track_count
+                    FROM play_events pe
+                    JOIN tracks t ON t.id = pe.track_id
+                    WHERE t.missing = 0 AND pe.played_at >= $cutoff
+                    GROUP BY t.artist
+                    ORDER BY plays DESC, t.artist COLLATE NOCASE ASC
+                    LIMIT 10";
+                aCmd.Parameters.AddWithValue("$cutoff", cutoffIso);
+                using var r = aCmd.ExecuteReader();
+                int rank = 1;
+                while (r.Read())
+                {
+                    summary.TopArtists.Add(new ArtistStatItem
+                    {
+                        Rank = rank++,
+                        Artist = r.GetString(0),
+                        PlayCount = r.GetInt32(1),
+                        TrackCount = r.GetInt32(2)
+                    });
+                }
+            }
+
+            using (var alCmd = conn.CreateCommand())
+            {
+                alCmd.CommandText = @"
+                    SELECT t.album, t.artist, COUNT(pe.id) AS plays, MAX(t.cover_art) AS cover_art
+                    FROM play_events pe
+                    JOIN tracks t ON t.id = pe.track_id
+                    WHERE t.missing = 0 AND pe.played_at >= $cutoff
+                    GROUP BY t.album, t.artist
+                    ORDER BY plays DESC, t.album COLLATE NOCASE ASC
+                    LIMIT 10";
+                alCmd.Parameters.AddWithValue("$cutoff", cutoffIso);
+                using var r = alCmd.ExecuteReader();
+                int rank = 1;
+                while (r.Read())
+                {
+                    summary.TopAlbums.Add(new AlbumStatItem
+                    {
+                        Rank = rank++,
+                        Album = r.GetString(0),
+                        Artist = r.GetString(1),
+                        PlayCount = r.GetInt32(2),
+                        CoverArtBytes = r.IsDBNull(3) ? null : (byte[])r[3]
+                    });
+                }
+            }
+
+            using (var tCmd = conn.CreateCommand())
+            {
+                tCmd.CommandText = @"
+                    SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
+                           t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, t.cover_art,
+                           t.is_liked, COUNT(pe.id) AS period_plays, MAX(pe.played_at) AS last_ev, t.missing
+                    FROM play_events pe
+                    JOIN tracks t ON t.id = pe.track_id
+                    WHERE t.missing = 0 AND pe.played_at >= $cutoff
+                    GROUP BY t.id
+                    ORDER BY period_plays DESC, last_ev DESC
+                    LIMIT 10";
+                tCmd.Parameters.AddWithValue("$cutoff", cutoffIso);
+                using var r = tCmd.ExecuteReader();
+                int rank = 1;
+                while (r.Read())
+                {
+                    var item = ReadTrackRow(r);
+                    item.IndexNumber = rank++;
+                    summary.TopTracks.Add(item);
+                }
+            }
+        }
+
+        using (var evCmd = conn.CreateCommand())
+        {
+            evCmd.CommandText = @"
+                SELECT pe.id, t.title, t.artist, t.album, pe.played_at
+                FROM play_events pe
+                JOIN tracks t ON t.id = pe.track_id
+                ORDER BY pe.played_at DESC
+                LIMIT 30";
+            using var r = evCmd.ExecuteReader();
+            while (r.Read())
+            {
+                summary.RecentEvents.Add(new PlayEventItem
+                {
+                    Id = r.GetInt64(0),
+                    Title = r.GetString(1),
+                    Artist = r.GetString(2),
+                    Album = r.GetString(3),
+                    PlayedAt = DateTimeOffset.Parse(r.GetString(4))
+                });
+            }
+        }
+
+        return summary;
     }
 
     public List<ScrobbleProviderConfig> GetProviders()
@@ -463,5 +872,68 @@ public sealed class DatabaseService
         cmd.Parameters.AddWithValue("$err", (object?)error ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", id);
         cmd.ExecuteNonQuery();
+    }
+
+    public List<ScrobbleQueueEntry> GetScrobbleQueue(int limit = 50)
+    {
+        var list = new List<ScrobbleQueueEntry>();
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT id, provider, track_id, artist, title, album, duration_sec, listened_at, status, error_message, attempts
+            FROM scrobble_queue
+            ORDER BY id DESC
+            LIMIT $lim";
+        cmd.Parameters.AddWithValue("$lim", limit);
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new ScrobbleQueueEntry
+            {
+                Id = r.GetInt64(0),
+                Provider = Enum.TryParse<ScrobbleProviderKind>(r.GetString(1), true, out var pk) ? pk : ScrobbleProviderKind.LastFm,
+                TrackId = r.IsDBNull(2) ? null : r.GetInt64(2),
+                Artist = r.GetString(3),
+                Title = r.GetString(4),
+                Album = r.GetString(5),
+                DurationSeconds = r.GetInt32(6),
+                ListenedAtUnix = r.GetInt64(7),
+                Status = r.GetString(8),
+                ErrorMessage = r.IsDBNull(9) ? null : r.GetString(9),
+                Attempts = r.GetInt32(10)
+            });
+        }
+        return list;
+    }
+
+    public List<ScrobbleQueueEntry> GetPendingOrFailedScrobbles()
+    {
+        var list = new List<ScrobbleQueueEntry>();
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT id, provider, track_id, artist, title, album, duration_sec, listened_at, status, error_message, attempts
+            FROM scrobble_queue
+            WHERE status != 'sent'
+            ORDER BY id ASC";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new ScrobbleQueueEntry
+            {
+                Id = r.GetInt64(0),
+                Provider = Enum.TryParse<ScrobbleProviderKind>(r.GetString(1), true, out var pk) ? pk : ScrobbleProviderKind.LastFm,
+                TrackId = r.IsDBNull(2) ? null : r.GetInt64(2),
+                Artist = r.GetString(3),
+                Title = r.GetString(4),
+                Album = r.GetString(5),
+                DurationSeconds = r.GetInt32(6),
+                ListenedAtUnix = r.GetInt64(7),
+                Status = r.GetString(8),
+                ErrorMessage = r.IsDBNull(9) ? null : r.GetString(9),
+                Attempts = r.GetInt32(10)
+            });
+        }
+        return list;
     }
 }

@@ -1,0 +1,278 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:KrateDigger.ViewModels"
+             xmlns:models="using:KrateDigger.Models"
+             x:Class="KrateDigger.Views.StatisticsView"
+             x:DataType="vm:MainWindowViewModel">
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="32,26,32,32" Spacing="24">
+      <!-- Page Header + Period Tabs -->
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Grid.Column="0" Spacing="6" Margin="0,0,16,0">
+          <TextBlock Text="Listening Statistics"
+                     FontSize="30"
+                     FontWeight="Bold" />
+          <TextBlock Text="Play counts, listening history, and top ten charts across your library."
+                     FontSize="13.5"
+                     Foreground="{DynamicResource TextMutedBrush}" />
+        </StackPanel>
+
+        <Border Grid.Column="1"
+                VerticalAlignment="Bottom"
+                Background="{DynamicResource TabBarBgBrush}"
+                BorderBrush="{DynamicResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="4">
+          <StackPanel Orientation="Horizontal" Spacing="4">
+            <Button Classes="tab-pill" Classes.active="{Binding IsWeeklyPeriod}"
+                    Content="Weekly"
+                    Command="{Binding SelectStatsPeriodCommand}"
+                    CommandParameter="{x:Static models:StatsPeriod.Weekly}" />
+            <Button Classes="tab-pill" Classes.active="{Binding IsMonthlyPeriod}"
+                    Content="Monthly"
+                    Command="{Binding SelectStatsPeriodCommand}"
+                    CommandParameter="{x:Static models:StatsPeriod.Monthly}" />
+            <Button Classes="tab-pill" Classes.active="{Binding IsYearlyPeriod}"
+                    Content="Yearly"
+                    Command="{Binding SelectStatsPeriodCommand}"
+                    CommandParameter="{x:Static models:StatsPeriod.Yearly}" />
+            <Button Classes="tab-pill" Classes.active="{Binding IsTotalPeriod}"
+                    Content="Total"
+                    Command="{Binding SelectStatsPeriodCommand}"
+                    CommandParameter="{x:Static models:StatsPeriod.Total}" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- 4-Column Metric Strip -->
+      <Border Background="{DynamicResource CardBgBrush}"
+              BorderBrush="{DynamicResource HairlineBrush}"
+              BorderThickness="1"
+              CornerRadius="16"
+              ClipToBounds="True">
+        <Grid ColumnDefinitions="*,*,*,*">
+          <Border Grid.Column="0" Padding="20" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource HairlineBrush}">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Total Plays" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
+              <TextBlock Text="{Binding StatsTotalPlays}" FontSize="28" FontWeight="Bold" />
+              <TextBlock Text="{Binding StatsTracksCaption}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Column="1" Padding="20" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource HairlineBrush}">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Listening Time" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
+              <TextBlock Text="{Binding StatsTotalListeningLabel}" FontSize="28" FontWeight="Bold" />
+              <TextBlock Text="Recorded playback duration" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Column="2" Padding="20" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource HairlineBrush}">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Never Played" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
+              <TextBlock Text="{Binding StatsNeverPlayed}" FontSize="28" FontWeight="Bold" />
+              <TextBlock Text="Unheard tracks waiting" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Column="3" Padding="20">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Loved Tracks" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
+              <TextBlock Text="{Binding StatsLoved}" FontSize="28" FontWeight="Bold" Foreground="#F43F5E" />
+              <TextBlock Text="Marked as favorites" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+
+      <!-- Top 10 Charts Grid (Artists / Albums / Tracks) -->
+      <Grid ColumnDefinitions="*,*,*">
+        <!-- Top 10 Artists -->
+        <Border Grid.Column="0" Margin="0,0,10,0"
+                Background="{DynamicResource CardBgBrush}"
+                BorderBrush="{DynamicResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="16"
+                ClipToBounds="True">
+          <StackPanel>
+            <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,14">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Top 10 Artists" FontSize="15" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding StatsPeriodLabel}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+              </Grid>
+            </Border>
+
+            <TextBlock IsVisible="{Binding NoTopArtists}"
+                       Text="No artist plays recorded in this period."
+                       FontSize="13" Foreground="{DynamicResource TextMutedBrush}" Margin="20,24" />
+
+            <ItemsControl IsVisible="{Binding HasTopArtists}" ItemsSource="{Binding TopArtists}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:ArtistStatItem">
+                  <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,11">
+                    <Grid ColumnDefinitions="24,*,Auto">
+                      <TextBlock Grid.Column="0" Text="{Binding Rank}" FontFamily="Monospace" FontSize="12"
+                                 Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Margin="8,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Artist}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding TrackCountLabel}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="2" Text="{Binding PlayCountLabel}" FontFamily="Monospace" FontSize="12"
+                                 FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" VerticalAlignment="Center" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+
+        <!-- Top 10 Albums -->
+        <Border Grid.Column="1" Margin="5,0,5,0"
+                Background="{DynamicResource CardBgBrush}"
+                BorderBrush="{DynamicResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="16"
+                ClipToBounds="True">
+          <StackPanel>
+            <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,14">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Top 10 Albums" FontSize="15" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding StatsPeriodLabel}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+              </Grid>
+            </Border>
+
+            <TextBlock IsVisible="{Binding NoTopAlbums}"
+                       Text="No album plays recorded in this period."
+                       FontSize="13" Foreground="{DynamicResource TextMutedBrush}" Margin="20,24" />
+
+            <ItemsControl IsVisible="{Binding HasTopAlbums}" ItemsSource="{Binding TopAlbums}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:AlbumStatItem">
+                  <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,11">
+                    <Grid ColumnDefinitions="24,36,*,Auto">
+                      <TextBlock Grid.Column="0" Text="{Binding Rank}" FontFamily="Monospace" FontSize="12"
+                                 Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                      <Border Grid.Column="1" Width="36" Height="36" CornerRadius="6" ClipToBounds="True"
+                              Margin="6,0,0,0" BorderThickness="1" BorderBrush="{DynamicResource SubtleBorderBrush}">
+                        <Panel>
+                          <Border IsVisible="{Binding NoCoverBitmap}" Background="{Binding FallbackBrush}">
+                            <PathIcon Width="15" Height="15" Foreground="#DBFFFFFF"
+                                      Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                          </Border>
+                          <Image IsVisible="{Binding HasCoverBitmap}" Source="{Binding CoverBitmap}" Stretch="UniformToFill" />
+                        </Panel>
+                      </Border>
+                      <StackPanel Grid.Column="2" Margin="10,0,10,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Album}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="3" Text="{Binding PlayCountLabel}" FontFamily="Monospace" FontSize="12"
+                                 FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" VerticalAlignment="Center" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+
+        <!-- Top 10 Tracks -->
+        <Border Grid.Column="2" Margin="10,0,0,0"
+                Background="{DynamicResource CardBgBrush}"
+                BorderBrush="{DynamicResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="16"
+                ClipToBounds="True">
+          <StackPanel>
+            <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,14">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Top 10 Tracks" FontSize="15" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding StatsPeriodLabel}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+              </Grid>
+            </Border>
+
+            <TextBlock IsVisible="{Binding NoTopTracks}"
+                       Text="No track plays recorded in this period."
+                       FontSize="13" Foreground="{DynamicResource TextMutedBrush}" Margin="20,24" />
+
+            <ItemsControl IsVisible="{Binding HasTopTracks}" ItemsSource="{Binding TopTracks}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:TrackItem">
+                  <Button Classes="nav-btn"
+                          CornerRadius="0"
+                          BorderThickness="0,0,0,1"
+                          BorderBrush="{DynamicResource HairlineBrush}"
+                          Padding="20,11"
+                          Tag="{Binding}"
+                          Click="OnTopTrackClicked">
+                    <Grid ColumnDefinitions="24,36,*,Auto">
+                      <TextBlock Grid.Column="0" Text="{Binding IndexNumber}" FontFamily="Monospace" FontSize="12"
+                                 Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                      <Border Grid.Column="1" Width="36" Height="36" CornerRadius="6" ClipToBounds="True"
+                              Margin="6,0,0,0" BorderThickness="1" BorderBrush="{DynamicResource SubtleBorderBrush}">
+                        <Panel>
+                          <Border IsVisible="{Binding NoCoverBitmap}" Background="{Binding FallbackBrush}">
+                            <PathIcon Width="15" Height="15" Foreground="#DBFFFFFF"
+                                      Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                          </Border>
+                          <Image IsVisible="{Binding HasCoverBitmap}" Source="{Binding CoverBitmap}" Stretch="UniformToFill" />
+                        </Panel>
+                      </Border>
+                      <StackPanel Grid.Column="2" Margin="10,0,10,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding PlayCount, StringFormat='{}{0} plays'}" FontFamily="Monospace" FontSize="12"
+                                   FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" HorizontalAlignment="Right" />
+                        <TextBlock Text="{Binding FormattedLastPlayed}" FontFamily="Monospace" FontSize="11"
+                                   Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Right" />
+                      </StackPanel>
+                    </Grid>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Recent Play Log -->
+      <Border Background="{DynamicResource CardBgBrush}"
+              BorderBrush="{DynamicResource HairlineBrush}"
+              BorderThickness="1"
+              CornerRadius="16"
+              ClipToBounds="True">
+        <StackPanel>
+          <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,14">
+            <TextBlock Text="Recent Play Log" FontSize="15" FontWeight="SemiBold" />
+          </Border>
+
+          <TextBlock IsVisible="{Binding NoRecentEvents}"
+                     Text="Completed listens will be logged here with exact timestamps."
+                     FontSize="13" Foreground="{DynamicResource TextMutedBrush}" Margin="20,24" />
+
+          <ItemsControl IsVisible="{Binding HasRecentEvents}" ItemsSource="{Binding RecentEvents}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="models:PlayEventItem">
+                <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,10">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                      <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" Text="{Binding FormattedPlayedAt}" FontFamily="Monospace" FontSize="11.5"
+                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

@@ -1,0 +1,142 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:KrateDigger.ViewModels"
+             xmlns:models="using:KrateDigger.Models"
+             x:Class="KrateDigger.Views.QueueDrawerView"
+             x:DataType="vm:MainWindowViewModel">
+
+  <Border Width="300"
+          Background="{DynamicResource DrawerBgBrush}"
+          BorderThickness="1,0,0,0"
+          BorderBrush="{DynamicResource HairlineBrush}">
+    <Grid RowDefinitions="Auto,*">
+      <!-- Drawer Header -->
+      <Border Grid.Row="0"
+              BorderThickness="0,0,0,1"
+              BorderBrush="{DynamicResource HairlineBrush}"
+              Padding="16,14">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Text="Play Queue" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <Button Grid.Column="1"
+                  Classes="icon-btn"
+                  Command="{Binding CloseQueueCommand}"
+                  ToolTip.Tip="Close queue">
+            <PathIcon Width="15" Height="15"
+                      Data="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z" />
+          </Button>
+        </Grid>
+      </Border>
+
+      <!-- Queue Content -->
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="16" Spacing="18">
+          <!-- Now Playing Card -->
+          <StackPanel IsVisible="{Binding HasCurrentTrack}" Spacing="8">
+            <TextBlock Text="NOW PLAYING"
+                       FontSize="10.5"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentTextBrush}" />
+            <Border Background="{DynamicResource CardBgBrush}"
+                    BorderBrush="{DynamicResource HairlineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="12">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="44,*">
+                  <Border Grid.Column="0" Width="44" Height="44" CornerRadius="8" ClipToBounds="True"
+                          BorderThickness="1" BorderBrush="{DynamicResource SubtleBorderBrush}">
+                    <Panel>
+                      <Border IsVisible="{Binding CurrentTrack.NoCoverBitmap}"
+                              Background="{Binding CurrentTrack.FallbackBrush}">
+                        <PathIcon Width="16" Height="16" Foreground="#DBFFFFFF"
+                                  Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                      </Border>
+                      <Image IsVisible="{Binding CurrentTrack.HasCoverBitmap}"
+                             Source="{Binding CurrentTrack.CoverBitmap}"
+                             Stretch="UniformToFill" />
+                    </Panel>
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding CurrentTrack.Title}"
+                               FontSize="13.5"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding CurrentTrack.Artist}"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                </Grid>
+
+                <Border BorderThickness="0,1,0,0"
+                        BorderBrush="{DynamicResource HairlineBrush}"
+                        Padding="0,8,0,0">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding CurrentTrack.TechnicalFormatLabel}"
+                               FontFamily="Monospace"
+                               FontSize="11"
+                               Foreground="{DynamicResource TextMutedBrush}" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding CurrentTrack.PlayCount, StringFormat='{}{0} plays'}"
+                               FontFamily="Monospace"
+                               FontSize="11"
+                               Foreground="{DynamicResource TextMutedBrush}" />
+                  </Grid>
+                </Border>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- Up Next List -->
+          <StackPanel Spacing="8">
+            <TextBlock Text="{Binding UpNextHeaderLabel}"
+                       FontSize="10.5"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextMutedBrush}" />
+
+            <TextBlock IsVisible="{Binding NoUpNextTracks}"
+                       Text="End of queue."
+                       FontSize="12.5"
+                       Foreground="{DynamicResource TextMutedBrush}"
+                       Margin="0,6,0,0" />
+
+            <ItemsControl IsVisible="{Binding HasUpNextTracks}" ItemsSource="{Binding UpNextTracks}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:TrackItem">
+                  <Button Classes="nav-btn"
+                          Padding="8,7"
+                          Tag="{Binding}"
+                          Click="OnQueueTrackClicked">
+                    <Grid ColumnDefinitions="34,*,Auto">
+                      <Border Grid.Column="0" Width="34" Height="34" CornerRadius="6" ClipToBounds="True"
+                              BorderThickness="1" BorderBrush="{DynamicResource SubtleBorderBrush}">
+                        <Panel>
+                          <Border IsVisible="{Binding NoCoverBitmap}" Background="{Binding FallbackBrush}">
+                            <PathIcon Width="13" Height="13" Foreground="#DBFFFFFF"
+                                      Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                          </Border>
+                          <Image IsVisible="{Binding HasCoverBitmap}" Source="{Binding CoverBitmap}" Stretch="UniformToFill" />
+                        </Panel>
+                      </Border>
+                      <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="2"
+                                 Text="{Binding FormattedDuration}"
+                                 FontFamily="Monospace"
+                                 FontSize="11"
+                                 Foreground="{DynamicResource TextMutedBrush}"
+                                 VerticalAlignment="Center" />
+                    </Grid>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </Border>
+</UserControl>
