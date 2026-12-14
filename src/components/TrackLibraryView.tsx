@@ -252,15 +252,20 @@ export function TrackLibraryView({
             <div className="flex items-center gap-3 min-w-0">
               <RefreshCw size={16} className="text-indigo-500 animate-spin shrink-0" />
               <div className="text-xs text-slate-700 dark:text-slate-200 truncate">
-                {scanProgress.phase === 'walking' && 'Scanning directory tree for MP3, FLAC, OGG, and WAV files...'}
+                {scanProgress.phase === 'walking' &&
+                  (scanProgress.addedSoFar && scanProgress.addedSoFar > 0
+                    ? `Scanning folder (${scanProgress.addedSoFar} tracks added — ready to play)... ${scanProgress.currentFile ?? ''}`
+                    : `Scanning folder (${scanProgress.processed} checked)... ${scanProgress.currentFile ?? ''}`)}
                 {scanProgress.phase === 'parsing' &&
-                  `Reading audio metadata (${scanProgress.processed} of ${scanProgress.total}): ${scanProgress.currentFile ?? ''}`}
-                {scanProgress.phase === 'syncing' && 'Updating local SQLite library database...'}
+                  (scanProgress.addedSoFar && scanProgress.addedSoFar > 0
+                    ? `Scanning library (${scanProgress.addedSoFar} tracks added — ready to play): ${scanProgress.currentFile ?? ''}`
+                    : `Reading audio metadata: ${scanProgress.currentFile ?? ''}`)}
+                {scanProgress.phase === 'syncing' && 'Finalizing library sync...'}
               </div>
             </div>
             {scanProgress.total > 0 && (
               <span className="text-xs font-mono-tabular text-indigo-600 dark:text-indigo-400 shrink-0">
-                {Math.round((scanProgress.processed / scanProgress.total) * 100)}%
+                {Math.min(100, Math.round((scanProgress.processed / scanProgress.total) * 100))}%
               </span>
             )}
           </div>
@@ -314,7 +319,7 @@ export function TrackLibraryView({
               />
             ))}
           </div>
-        ) : tracks.length === 0 ? (
+        ) : tracks.length === 0 && !scanning ? (
           <div className="my-12 max-w-lg mx-auto text-center px-6 py-10 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.07]">
             <div className="w-12 h-12 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto mb-4">
               <Disc3 size={24} />

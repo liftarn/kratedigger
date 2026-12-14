@@ -34,6 +34,32 @@ public partial class LibraryView : UserControl
         }
     }
 
+    private async void OnImportClementineClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel is null) return;
+
+        var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Select Clementine Database (clementine.db)",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("SQLite Database")
+                {
+                    Patterns = ["*.db", "*.sqlite", "*.sqlite3"]
+                },
+                FilePickerFileTypes.All
+            ]
+        });
+        var file = files.FirstOrDefault();
+        if (file is not null)
+        {
+            await vm.ImportClementineDatabaseAsync(file.Path.LocalPath);
+        }
+    }
+
     private async void OnTrackDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;

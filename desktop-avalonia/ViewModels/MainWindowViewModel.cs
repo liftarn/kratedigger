@@ -18,7 +18,7 @@ using KrateDigger.Services;
 
 namespace KrateDigger.ViewModels;
 
-public partial class MainWindowViewModel : ObservableObject
+public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private static readonly string[] PlaylistDotPalette =
     [
@@ -33,7 +33,14 @@ public partial class MainWindowViewModel : ObservableObject
     private List<TrackItem> _playQueue = [];
     private bool _isSyncingPosition;
     private bool _suppressStartupSave;
+    private bool _suppressNextDirectorySyncedToast;
+    private bool _initialized;
+    private bool _disposed;
+    private bool _pendingBackgroundRefresh;
+    private bool _isRefreshingBackground;
+    private long _lastBackgroundRefreshTick;
     private CancellationTokenSource? _toastCts;
+    private CancellationTokenSource? _enrichmentCts;
     private readonly Dictionary<ScrobbleProviderKind, CancellationTokenSource> _authPollTokens = new();
 
     // Navigation & Sidebar
@@ -153,7 +160,7 @@ public partial class MainWindowViewModel : ObservableObject
     public bool HasTracks => Tracks.Count > 0;
     public bool HasIndexedDirectory => !string.IsNullOrWhiteSpace(IndexedDirectory);
     public bool ShowEmptyNoFolder => Tracks.Count == 0 && !HasIndexedDirectory;
-    public bool ShowEmptyNoMatches => Tracks.Count == 0 && HasIndexedDirectory;
+    public bool ShowEmptyNoMatches => Tracks.Count == 0 && HasIndexedDirectory && !IsScanning;
     public string IndexedDirectoryDisplay => HasIndexedDirectory ? IndexedDirectory : "No directory selected";
     public string LastSyncedDisplay =>
         DateTimeOffset.TryParse(LastIndexedAtRaw, out var dt)
@@ -293,12 +300,51 @@ public partial class MainWindowViewModel : ObservableObject
             });
         };
 
-        _scanner.DirectorySynced += summary =>
+        _scanner.ScanProgressChanged += progress =>
         {
             Dispatcher.UIThread.Post(() =>
             {
+                if (_disposed || !IsScanning) return;
+                ScanStatusText = progress.AddedOrUpdatedSoFar > 0
+                    ? $"Scanning library... ({progress.AddedOrUpdatedSoFar} tracks added — ready to play) · {progress.CurrentFileName}"
+                    : $"Checking folder ({progress.CheckedFiles} files checked)... {progress.CurrentFileName}";
+
+                if (progress.HasDbChanges)
+                {
+                    _pendingBackgroundRefresh = true;
+                    _ = DrainBackgroundRefreshAsync();
+                }
+            });
+        };
+
+        _scanner.EnrichmentProgressChanged += progress =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                IsScanning = true;
+                ScanStatusText = $"Reading album art & MusicBrainz IDs in background ({progress.ProcessedCount} / {progress.TotalPendingAtStart}) · {progress.CurrentFileName}";
+
+                if (progress.HasDbChanges)
+                {
+                    _pendingBackgroundRefresh = true;
+                    _ = DrainBackgroundRefreshAsync();
+                }
+            });
+        };
+
+        _scanner.DirectorySynced += summary =>
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                if (_disposed) return;
                 LastIndexedAtRaw = _db.GetSetting("last_indexed_at", "");
-                RefreshAllLibraryData();
+                await RefreshAllLibraryDataAsync();
+                if (_suppressNextDirectorySyncedToast)
+                {
+                    _suppressNextDirectorySyncedToast = false;
+                    return;
+                }
                 if (summary.Added > 0 || summary.Updated > 0 || summary.Restored > 0 || summary.MarkedMissing > 0)
                 {
                     var parts = new List<string>();
@@ -310,48 +356,117 @@ public partial class MainWindowViewModel : ObservableObject
                 }
             });
         };
-
-        LoadStartupState();
     }
 
-    private void LoadStartupState()
+    public async Task InitializeAsync()
     {
-        _suppressStartupSave = true;
+        if (_initialized || _disposed) return;
+        _initialized = true;
+
         try
         {
-            var savedTheme = _db.GetSetting("theme_mode", "Dark");
-            if (Enum.TryParse<ThemePreference>(savedTheme, out var pref))
+            var search = SearchQuery;
+            var sortCol = SortColumn;
+            var sortAsc = SortAscending;
+
+            var startup = await Task.Run(() =>
             {
-                ApplyTheme(pref);
+                var savedTheme = _db.GetSetting("theme_mode", "Dark");
+                var musicDir = _db.GetSetting("music_directory", "");
+                var lastIndexed = _db.GetSetting("last_indexed_at", "");
+                var scanStartup = _db.GetSetting("scan_on_startup", "true") == "true";
+                var volRaw = _db.GetSetting("volume", "0.85");
+                var providers = _db.GetProviders();
+                var queue = _db.GetScrobbleQueue(50);
+                var counts = _db.GetSmartCounts();
+                var playlists = _db.GetPlaylists();
+                var tracks = _db.GetTracks(SmartPlaylistType.Library, search, sortCol, sortAsc);
+                var pendingEnrich = _db.GetPendingEnrichmentCount();
+                return (savedTheme, musicDir, lastIndexed, scanStartup, volRaw, providers, queue, counts, playlists, tracks, pendingEnrich);
+            });
+
+            if (_disposed) return;
+
+            _suppressStartupSave = true;
+            try
+            {
+                if (Enum.TryParse<ThemePreference>(startup.savedTheme, out var pref))
+                {
+                    ApplyTheme(pref);
+                }
+                else
+                {
+                    ApplyTheme(ThemePreference.Dark);
+                }
+
+                IndexedDirectory = startup.musicDir;
+                LastIndexedAtRaw = startup.lastIndexed;
+                ScanOnStartup = startup.scanStartup;
+
+                if (double.TryParse(startup.volRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out var vol))
+                {
+                    Volume = Math.Clamp(vol, 0, 1);
+                }
+                _player.SetVolume((float)Volume);
             }
-            else
+            finally
             {
-                ApplyTheme(ThemePreference.Dark);
+                _suppressStartupSave = false;
             }
 
-            IndexedDirectory = _db.GetSetting("music_directory", "");
-            LastIndexedAtRaw = _db.GetSetting("last_indexed_at", "");
-            ScanOnStartup = _db.GetSetting("scan_on_startup", "true") == "true";
+            PopulateScrobbleProviders(startup.providers, startup.queue);
+            ApplyCounts(startup.counts);
+            ApplyPlaylists(startup.playlists);
+            ApplyTracks(startup.tracks, incremental: false);
 
-            if (double.TryParse(_db.GetSetting("volume", "0.85"), NumberStyles.Float, CultureInfo.InvariantCulture, out var vol))
+            if (startup.pendingEnrich > 0)
             {
-                Volume = Math.Clamp(vol, 0, 1);
+                _ = RunBackgroundEnrichmentAsync();
             }
-            _player.SetVolume((float)Volume);
+
+            if (ScanOnStartup && !string.IsNullOrWhiteSpace(IndexedDirectory))
+            {
+                _ = ScanFolderWithModeAsync(IndexedDirectory, isStartup: true);
+                _scanner.StartWatching(IndexedDirectory);
+            }
         }
-        finally
+        catch (Exception ex)
         {
-            _suppressStartupSave = false;
+            Program.LogStartupError("InitializeAsync", ex);
+            ShowToast($"Startup load error: {ex.Message}", error: true);
         }
+    }
 
-        LoadScrobbleProviders();
-        RefreshAllLibraryData();
-
-        if (ScanOnStartup && !string.IsNullOrWhiteSpace(IndexedDirectory))
+    private void PopulateScrobbleProviders(List<ScrobbleProviderConfig> providers, List<ScrobbleQueueEntry> queue)
+    {
+        ScrobbleProviders.Clear();
+        foreach (var p in providers)
         {
-            _ = ScanFolderAsync(IndexedDirectory);
-            _scanner.StartWatching(IndexedDirectory);
+            ScrobbleProviders.Add(new ScrobbleProviderCardState
+            {
+                Kind = p.Kind,
+                DisplayName = p.DisplayName,
+                Enabled = p.Enabled,
+                Username = p.Username,
+                ApiKey = p.ApiKey,
+                HasSavedSecret = !string.IsNullOrWhiteSpace(p.ApiSecret),
+                HasSavedSession = !string.IsNullOrWhiteSpace(p.SessionKey),
+                HasSavedToken = !string.IsNullOrWhiteSpace(p.UserToken),
+                HasBuiltInAppCredentials = _scrobbler.HasBuiltInCredentials(p.Kind)
+            });
         }
+        ApplyScrobbleQueue(queue);
+    }
+
+    private void ApplyScrobbleQueue(List<ScrobbleQueueEntry> entries)
+    {
+        ScrobbleQueue.Clear();
+        foreach (var e in entries) ScrobbleQueue.Add(e);
+        PendingOrFailedScrobbleCount = entries.Count(q => q.Status != "sent");
+        OnPropertyChanged(nameof(HasScrobbleQueue));
+        OnPropertyChanged(nameof(NoScrobbleQueue));
+        OnPropertyChanged(nameof(CanRetryScrobbles));
+        OnPropertyChanged(nameof(RetryButtonLabel));
     }
 
     private void LoadScrobbleProviders()
@@ -377,19 +492,11 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void RefreshScrobbleQueue()
     {
-        ScrobbleQueue.Clear();
-        var entries = _db.GetScrobbleQueue(50);
-        foreach (var e in entries) ScrobbleQueue.Add(e);
-        PendingOrFailedScrobbleCount = entries.Count(q => q.Status != "sent");
-        OnPropertyChanged(nameof(HasScrobbleQueue));
-        OnPropertyChanged(nameof(NoScrobbleQueue));
-        OnPropertyChanged(nameof(CanRetryScrobbles));
-        OnPropertyChanged(nameof(RetryButtonLabel));
+        ApplyScrobbleQueue(_db.GetScrobbleQueue(50));
     }
 
-    private void RefreshCounts()
+    private void ApplyCounts(SmartPlaylistCounts c)
     {
-        var c = _db.GetSmartCounts();
         LibraryCount = c.Library;
         NeverPlayedCount = c.NeverPlayed;
         ForgottenCount = c.Forgotten;
@@ -397,11 +504,16 @@ public partial class MainWindowViewModel : ObservableObject
         LovedCount = c.Loved;
     }
 
-    private void RefreshPlaylists()
+    private void RefreshCounts()
+    {
+        ApplyCounts(_db.GetSmartCounts());
+    }
+
+    private void ApplyPlaylists(List<PlaylistItem> playlists)
     {
         var activeId = ActivePlaylist?.Id;
         Playlists.Clear();
-        foreach (var p in _db.GetPlaylists())
+        foreach (var p in playlists)
         {
             p.IsActive = ActiveDestinationKind == NavDestinationKind.UserPlaylist && activeId == p.Id;
             Playlists.Add(p);
@@ -411,6 +523,11 @@ public partial class MainWindowViewModel : ObservableObject
             ActivePlaylist = Playlists.FirstOrDefault(p => p.Id == activeId.Value);
         }
         OnPropertyChanged(nameof(NoPlaylists));
+    }
+
+    private void RefreshPlaylists()
+    {
+        ApplyPlaylists(_db.GetPlaylists());
     }
 
     public void RefreshAllLibraryData()
@@ -424,23 +541,200 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    public void RefreshTracks()
+    public async Task RefreshAllLibraryDataAsync(bool incremental = false)
+    {
+        var dest = ActiveDestinationKind;
+        var smart = ActiveSmartPlaylist;
+        var playlistId = ActivePlaylist?.Id;
+        var search = SearchQuery;
+        var sortCol = SortColumn;
+        var sortAsc = SortAscending;
+
+        var data = await Task.Run(() =>
+        {
+            var counts = _db.GetSmartCounts();
+            var playlists = _db.GetPlaylists();
+            var tracks = dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
+                ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
+                : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc);
+            return (counts, playlists, tracks);
+        });
+
+        if (_disposed) return;
+
+        ApplyCounts(data.counts);
+        ApplyPlaylists(data.playlists);
+        ApplyTracks(data.tracks, incremental: incremental);
+        if (ActiveDestinationKind == NavDestinationKind.Statistics)
+        {
+            RefreshStatistics();
+        }
+    }
+
+    private async Task DrainBackgroundRefreshAsync()
+    {
+        if (_isRefreshingBackground || _disposed) return;
+        _isRefreshingBackground = true;
+        try
+        {
+            while (_pendingBackgroundRefresh && !_disposed)
+            {
+                _pendingBackgroundRefresh = false;
+                var elapsed = Environment.TickCount64 - _lastBackgroundRefreshTick;
+                if (elapsed < 700)
+                {
+                    await Task.Delay((int)(700 - elapsed));
+                }
+
+                if (_disposed) return;
+                _lastBackgroundRefreshTick = Environment.TickCount64;
+
+                var dest = ActiveDestinationKind;
+                var smart = ActiveSmartPlaylist;
+                var playlistId = ActivePlaylist?.Id;
+                var search = SearchQuery;
+                var sortCol = SortColumn;
+                var sortAsc = SortAscending;
+                var isTracks = IsTracksView;
+
+                var data = await Task.Run(() =>
+                {
+                    var counts = _db.GetSmartCounts();
+                    List<TrackItem>? tracks = isTracks
+                        ? (dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
+                            ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
+                            : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc))
+                        : null;
+                    return (counts, tracks);
+                });
+
+                if (_disposed) return;
+                ApplyCounts(data.counts);
+                if (data.tracks is not null && IsTracksView)
+                {
+                    ApplyTracks(data.tracks, incremental: true);
+                }
+            }
+        }
+        finally
+        {
+            _isRefreshingBackground = false;
+        }
+    }
+
+    public void RefreshTracks(bool incremental = false)
     {
         List<TrackItem> rows = ActiveDestinationKind == NavDestinationKind.UserPlaylist && ActivePlaylist is not null
             ? _db.GetPlaylistTracks(ActivePlaylist.Id, SearchQuery, SortColumn, SortAscending)
             : _db.GetTracks(ActiveDestinationKind == NavDestinationKind.SmartPlaylist ? ActiveSmartPlaylist : SmartPlaylistType.Library,
                 SearchQuery, SortColumn, SortAscending);
 
-        Tracks.Clear();
-        int idx = 1;
+        ApplyTracks(rows, incremental);
+    }
+
+    private void ApplyTracks(List<TrackItem> rows, bool incremental)
+    {
         bool inUserPlaylist = IsUserPlaylistView;
-        foreach (var t in rows)
+        if (incremental && Tracks.Count > 0 && rows.Count > 0)
         {
-            t.IndexNumber = idx++;
-            t.IsCurrent = CurrentTrack?.Id == t.Id;
-            t.IsCurrentlyPlaying = t.IsCurrent && IsPlaying;
-            t.IsInUserPlaylist = inUserPlaylist;
-            Tracks.Add(t);
+            var existingById = new Dictionary<long, TrackItem>(Tracks.Count);
+            foreach (var existing in Tracks)
+            {
+                existingById[existing.Id] = existing;
+            }
+
+            var targetList = new List<TrackItem>(rows.Count);
+            for (var rIdx = 0; rIdx < rows.Count; rIdx++)
+            {
+                var row = rows[rIdx];
+                if (existingById.TryGetValue(row.Id, out var reused) &&
+                    reused.NeedsEnrichment == row.NeedsEnrichment &&
+                    reused.FileMtimeUtcTicks == row.FileMtimeUtcTicks &&
+                    reused.FileSize == row.FileSize &&
+                    reused.CoverArtBytes?.Length == row.CoverArtBytes?.Length)
+                {
+                    reused.IndexNumber = rIdx + 1;
+                    reused.PlayCount = row.PlayCount;
+                    reused.LastPlayedAt = row.LastPlayedAt;
+                    reused.IsLiked = row.IsLiked;
+                    reused.IsCurrent = CurrentTrack?.Id == reused.Id;
+                    reused.IsCurrentlyPlaying = reused.IsCurrent && IsPlaying;
+                    reused.IsInUserPlaylist = inUserPlaylist;
+                    targetList.Add(reused);
+                }
+                else
+                {
+                    row.IndexNumber = rIdx + 1;
+                    row.IsCurrent = CurrentTrack?.Id == row.Id;
+                    row.IsCurrentlyPlaying = row.IsCurrent && IsPlaying;
+                    row.IsInUserPlaylist = inUserPlaylist;
+                    if (row.IsCurrent && CurrentTrack is not null)
+                    {
+                        CurrentTrack.MbidRecording ??= row.MbidRecording;
+                        CurrentTrack.MbidRelease ??= row.MbidRelease;
+                        CurrentTrack.MbidArtist ??= row.MbidArtist;
+                    }
+                    targetList.Add(row);
+                }
+            }
+
+            var targetIds = new HashSet<long>(targetList.Select(t => t.Id));
+            for (var i = Tracks.Count - 1; i >= 0; i--)
+            {
+                if (!targetIds.Contains(Tracks[i].Id))
+                {
+                    Tracks.RemoveAt(i);
+                }
+            }
+
+            for (var i = 0; i < targetList.Count; i++)
+            {
+                var target = targetList[i];
+                if (i < Tracks.Count && Tracks[i].Id == target.Id)
+                {
+                    if (!ReferenceEquals(Tracks[i], target))
+                    {
+                        Tracks[i] = target;
+                    }
+                }
+                else
+                {
+                    var currentIdx = -1;
+                    for (var j = i + 1; j < Tracks.Count; j++)
+                    {
+                        if (Tracks[j].Id == target.Id)
+                        {
+                            currentIdx = j;
+                            break;
+                        }
+                    }
+                    if (currentIdx >= 0)
+                    {
+                        Tracks.Move(currentIdx, i);
+                        if (!ReferenceEquals(Tracks[i], target))
+                        {
+                            Tracks[i] = target;
+                        }
+                    }
+                    else
+                    {
+                        Tracks.Insert(i, target);
+                    }
+                }
+            }
+        }
+        else
+        {
+            Tracks.Clear();
+            int idx = 1;
+            foreach (var t in rows)
+            {
+                t.IndexNumber = idx++;
+                t.IsCurrent = CurrentTrack?.Id == t.Id;
+                t.IsCurrentlyPlaying = t.IsCurrent && IsPlaying;
+                t.IsInUserPlaylist = inUserPlaylist;
+                Tracks.Add(t);
+            }
         }
 
         UpdateHeaderMeta();
@@ -607,6 +901,7 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowEmptyNoFolder));
         OnPropertyChanged(nameof(ShowEmptyNoMatches));
     }
+    partial void OnIsScanningChanged(bool value) => OnPropertyChanged(nameof(ShowEmptyNoMatches));
     partial void OnLastIndexedAtRawChanged(string value) => OnPropertyChanged(nameof(LastSyncedDisplay));
     partial void OnClementineImportStatusChanged(string value)
     {
@@ -888,24 +1183,37 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task ScanFolderAsync(string? folderPath = null)
+    public Task ScanFolderAsync(string? folderPath = null) => ScanFolderWithModeAsync(folderPath, isStartup: false);
+
+    public async Task ScanFolderWithModeAsync(string? folderPath, bool isStartup)
     {
         var target = folderPath ?? IndexedDirectory;
         if (string.IsNullOrWhiteSpace(target)) return;
 
         IndexedDirectory = target;
         IsScanning = true;
-        ScanStatusText = $"Scanning {target} for MP3, FLAC, OGG, and WAV files...";
+        ScanStatusText = isStartup && HasTracks
+            ? $"Checking {target} for folder changes..."
+            : $"Scanning {target} for MP3, FLAC, OGG, and WAV files...";
+        _suppressNextDirectorySyncedToast = true;
         try
         {
-            var summary = await _scanner.ScanDirectoryAsync(target);
+            var summary = await _scanner.ScanDirectoryAsync(target, skipPendingEnrichment: isStartup);
             _scanner.StartWatching(target);
             LastIndexedAtRaw = _db.GetSetting("last_indexed_at", "");
-            RefreshAllLibraryData();
-            ShowToast($"Scan complete: {summary.Added} added, {summary.Updated} updated, {summary.MarkedMissing} removed.", success: true);
+            await RefreshAllLibraryDataAsync(incremental: true);
+            if (summary.Added > 0 || summary.Updated > 0 || summary.Restored > 0 || summary.MarkedMissing > 0)
+            {
+                ShowToast($"Scan complete: {summary.Added} added, {summary.Updated} updated, {summary.MarkedMissing} removed.", success: true);
+            }
+            else if (!isStartup)
+            {
+                ShowToast($"Folder checked: all {summary.Unchanged} tracks are up to date.");
+            }
         }
         catch (Exception ex)
         {
+            _suppressNextDirectorySyncedToast = false;
             ShowToast($"Scan error: {ex.Message}", error: true);
         }
         finally
@@ -924,19 +1232,40 @@ public partial class MainWindowViewModel : ObservableObject
         try
         {
             var res = await Task.Run(() => _db.ImportClementineDatabase(clementineDbPath));
-            RefreshAllLibraryData();
 
-            if (res.MatchedTracks == 0)
+            if (!string.IsNullOrWhiteSpace(res.InferredMusicDirectory))
+            {
+                IndexedDirectory = res.InferredMusicDirectory;
+                _scanner.StartWatching(res.InferredMusicDirectory);
+            }
+            LastIndexedAtRaw = _db.GetSetting("last_indexed_at", "");
+            await RefreshAllLibraryDataAsync(incremental: Tracks.Count > 0);
+
+            if (res.ImportedTracks > 0)
             {
                 ClementineImportSuccess = true;
-                ClementineImportStatus = $"Scanned {res.ClementineTracksWithPlays} Clementine play records, but no matching tracks were found in your indexed library.";
-                ShowToast("No matching tracks found. Make sure your music folder is indexed first.");
+                var enrichNote = res.NeedsEnrichmentCount > 0
+                    ? " Reading embedded album art and MusicBrainz IDs in the background."
+                    : string.Empty;
+                ClementineImportStatus = $"Imported {res.ImportedTracks} tracks from Clementine DB ({res.UpdatedTracks} existing play counts updated, {res.MatchedTracks} already indexed).{enrichNote}";
+                ShowToast($"Imported {res.ImportedTracks} tracks from Clementine — ready to play.", success: true);
+            }
+            else if (res.MatchedTracks == 0)
+            {
+                ClementineImportSuccess = true;
+                ClementineImportStatus = $"Scanned {res.ClementineTracksTotal} Clementine tracks ({res.ClementineTracksWithPlays} with play records), but no new local audio tracks or matches were found.";
+                ShowToast("No matching tracks or new local audio files found in Clementine DB.");
             }
             else
             {
                 ClementineImportSuccess = true;
                 ClementineImportStatus = $"Merged Clementine DB: {res.UpdatedTracks} updated, {res.UnchangedTracks} already higher or equal ({res.MatchedTracks} matched tracks).";
                 ShowToast($"Clementine import complete: updated {res.UpdatedTracks} tracks (max play counts kept).", success: true);
+            }
+
+            if (res.NeedsEnrichmentCount > 0)
+            {
+                _ = RunBackgroundEnrichmentAsync();
             }
         }
         catch (Exception ex)
@@ -951,6 +1280,41 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
+    private async Task RunBackgroundEnrichmentAsync()
+    {
+        _enrichmentCts?.Cancel();
+        _enrichmentCts?.Dispose();
+        _enrichmentCts = new CancellationTokenSource();
+        var token = _enrichmentCts.Token;
+
+        IsScanning = true;
+        ScanStatusText = "Reading album art & MusicBrainz IDs in background...";
+        try
+        {
+            var enriched = await _scanner.EnrichImportedTracksAsync(token);
+            if (!token.IsCancellationRequested && enriched > 0)
+            {
+                await RefreshAllLibraryDataAsync(incremental: true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped on reset or shutdown
+        }
+        catch (Exception ex)
+        {
+            Program.LogStartupError("BackgroundEnrichment", ex);
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested && !_disposed)
+            {
+                IsScanning = false;
+                ScanStatusText = string.Empty;
+            }
+        }
+    }
+
     [RelayCommand]
     public void RequestClearLibrary() => ConfirmClearLibrary = true;
 
@@ -960,6 +1324,7 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     public void ClearLibrary()
     {
+        _enrichmentCts?.Cancel();
         _player.Stop();
         _scanner.StopWatching();
         _playQueue.Clear();
@@ -972,6 +1337,8 @@ public partial class MainWindowViewModel : ObservableObject
         IndexedDirectory = string.Empty;
         LastIndexedAtRaw = string.Empty;
         ConfirmClearLibrary = false;
+        IsScanning = false;
+        ScanStatusText = string.Empty;
         RefreshAllLibraryData();
         RefreshUpNext();
         ShowToast("Local library database cleared.");
@@ -1377,5 +1744,23 @@ public partial class MainWindowViewModel : ObservableObject
             IsRetryingScrobbles = false;
             OnPropertyChanged(nameof(CanRetryScrobbles));
         }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _enrichmentCts?.Cancel();
+        _enrichmentCts?.Dispose();
+        _toastCts?.Cancel();
+        _toastCts?.Dispose();
+        foreach (var cts in _authPollTokens.Values)
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+        _authPollTokens.Clear();
+        _player.Dispose();
+        _scanner.Dispose();
+        _db.FlushAndClose();
     }
 }

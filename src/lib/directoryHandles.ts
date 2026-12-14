@@ -109,106 +109,36 @@ export async function queryDirectoryPermission(
   return 'granted';
 }
 
-interface DiscoveredFile {
-  relativePath: string;
-  file: File;
-  format: AudioFormat;
-}
-
-async function walkDirectoryHandle(
-  dirHandle: FileSystemDirectoryHandle,
-  prefix = ''
-): Promise<DiscoveredFile[]> {
-  const discovered: DiscoveredFile[] = [];
-  const iter = (
-    dirHandle as FileSystemDirectoryHandle & {
-      entries: () => AsyncIterable<[string, FileSystemHandle]>;
-    }
-  ).entries();
-
-  for await (const [name, entry] of iter) {
-    if (name.startsWith('.')) continue;
-    const rel = prefix ? `${prefix}/${name}` : name;
-    if (entry.kind === 'directory') {
-      const sub = await walkDirectoryHandle(entry as FileSystemDirectoryHandle, rel);
-      discovered.push(...sub);
-    } else if (entry.kind === 'file') {
-      const fmt = detectFormatFromName(name);
-      if (fmt) {
-        const file = await (entry as FileSystemFileHandle).getFile();
-        discovered.push({ relativePath: rel, file, format: fmt });
-      }
-    }
-  }
-  return discovered;
-}
-
 export interface ScanProgress {
   phase: 'walking' | 'parsing' | 'syncing';
   total: number;
   processed: number;
+  addedSoFar?: number;
   currentFile?: string;
 }
 
-async function performIncrementalSync(
+export interface ScanBatchInfo {
+  addedOrUpdatedInBatch: number;
+  totalUpserted: number;
+  summary: SyncResult;
+}
+
+export type ScanBatchCallback = (info: ScanBatchInfo) => void | Promise<void>;
+
+async function postSyncBatch(
   directoryName: string,
-  discovered: DiscoveredFile[],
-  onProgress?: (progress: ScanProgress) => void
+  upserts: TrackUpsertInput[],
+  presentPaths: string[],
+  fullScan: boolean
 ): Promise<SyncResult> {
-  // Register live File references in memory for immediate playback
-  liveFileRegistry.clear();
-  for (const item of discovered) {
-    liveFileRegistry.set(item.relativePath, item.file);
-  }
-
-  // Fetch stored fingerprints from local SQLite DB
-  const fpRes = await fetch('/api/library/fingerprints');
-  const fpJson = (await fpRes.json()) as { fingerprints: TrackFingerprint[] };
-  const fpMap = new Map<string, TrackFingerprint>(
-    fpJson.fingerprints.map((f) => [f.relative_path, f])
-  );
-
-  // Determine which files are new, restored, or have modified mtime/size
-  const filesToParse = discovered.filter((d) => {
-    const existing = fpMap.get(d.relativePath);
-    if (!existing) return true;
-    if (existing.missing) return true;
-    return (
-      existing.file_mtime !== d.file.lastModified || existing.file_size !== d.file.size
-    );
-  });
-
-  const upserts: TrackUpsertInput[] = [];
-  for (let i = 0; i < filesToParse.length; i++) {
-    const item = filesToParse[i];
-    onProgress?.({
-      phase: 'parsing',
-      total: filesToParse.length,
-      processed: i + 1,
-      currentFile: item.file.name,
-    });
-    const parsed = await parseAudioFileMetadata(
-      item.file,
-      item.relativePath,
-      item.format
-    );
-    upserts.push(parsed);
-  }
-
-  onProgress?.({
-    phase: 'syncing',
-    total: discovered.length,
-    processed: discovered.length,
-  });
-
   const syncRes = await fetch('/api/library/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       directoryName,
       upserts,
-      presentPaths: discovered.map((d) => d.relativePath),
-      fullScan: true,
+      presentPaths,
+      fullScan,
     }),
   });
 
@@ -220,23 +150,194 @@ async function performIncrementalSync(
   return syncJson.summary;
 }
 
+async function createStreamingSyncContext(
+  directoryName: string,
+  knownTotal: number,
+  onProgress?: (progress: ScanProgress) => void,
+  onBatchSynced?: ScanBatchCallback
+) {
+  liveFileRegistry.clear();
+
+  const fpRes = await fetch('/api/library/fingerprints');
+  const fpJson = (await fpRes.json()) as { fingerprints: TrackFingerprint[] };
+  const fpMap = new Map<string, TrackFingerprint>(
+    fpJson.fingerprints.map((f) => [f.relative_path, f])
+  );
+
+  const presentPaths: string[] = [];
+  let pendingBatch: TrackUpsertInput[] = [];
+  let isFirstBatch = true;
+  let lastFlushAt = Date.now();
+  let lastWalkProgressAt = lastFlushAt;
+  let discoveredCount = 0;
+  let totalUpserted = 0;
+  let totalAdded = 0;
+  let totalUpdated = 0;
+  let totalRestored = 0;
+  let totalMarkedMissing = 0;
+
+  const flushBatch = async (fullScan: boolean): Promise<SyncResult | null> => {
+    if (!fullScan && pendingBatch.length === 0) return null;
+    const batchToSend = pendingBatch;
+    pendingBatch = [];
+
+    if (fullScan) {
+      onProgress?.({
+        phase: 'syncing',
+        total: knownTotal || discoveredCount,
+        processed: discoveredCount,
+        addedSoFar: totalUpserted + batchToSend.length,
+      });
+    }
+
+    const summary = await postSyncBatch(
+      directoryName,
+      batchToSend,
+      fullScan ? presentPaths : [],
+      fullScan
+    );
+    totalAdded += summary.added;
+    totalUpdated += summary.updated;
+    totalRestored += summary.restored;
+    totalMarkedMissing += summary.markedMissing;
+    isFirstBatch = false;
+    lastFlushAt = Date.now();
+
+    if (!fullScan && onBatchSynced && batchToSend.length > 0) {
+      await onBatchSynced({
+        addedOrUpdatedInBatch: batchToSend.length,
+        totalUpserted,
+        summary,
+      });
+    }
+
+    return summary;
+  };
+
+  const processFile = async (
+    relativePath: string,
+    file: File,
+    format: AudioFormat
+  ): Promise<void> => {
+    presentPaths.push(relativePath);
+    liveFileRegistry.set(relativePath, file);
+    discoveredCount++;
+
+    const existing = fpMap.get(relativePath);
+    const needsParse =
+      !existing ||
+      existing.missing ||
+      existing.file_mtime !== file.lastModified ||
+      existing.file_size !== file.size;
+
+    if (!needsParse) {
+      const now = Date.now();
+      if (now - lastWalkProgressAt >= 400) {
+        lastWalkProgressAt = now;
+        onProgress?.({
+          phase: 'walking',
+          total: knownTotal,
+          processed: discoveredCount,
+          addedSoFar: totalUpserted,
+          currentFile: file.name,
+        });
+      }
+      return;
+    }
+
+    onProgress?.({
+      phase: 'parsing',
+      total: knownTotal,
+      processed: discoveredCount,
+      addedSoFar: totalUpserted,
+      currentFile: file.name,
+    });
+
+    const parsed = await parseAudioFileMetadata(file, relativePath, format);
+    pendingBatch.push(parsed);
+    totalUpserted++;
+
+    const now = Date.now();
+    const flushLimit = isFirstBatch ? 10 : 25;
+    if (
+      pendingBatch.length >= flushLimit ||
+      (pendingBatch.length > 0 && now - lastFlushAt >= 800)
+    ) {
+      await flushBatch(false);
+    }
+  };
+
+  const finalize = async (): Promise<SyncResult> => {
+    const finalSummary = await flushBatch(true);
+    const totalActive = finalSummary?.totalActive ?? presentPaths.length;
+    const unchanged = Math.max(
+      0,
+      presentPaths.length - totalAdded - totalUpdated - totalRestored
+    );
+    return {
+      added: totalAdded,
+      updated: totalUpdated,
+      restored: totalRestored,
+      markedMissing: totalMarkedMissing,
+      unchanged,
+      totalActive,
+    };
+  };
+
+  return { processFile, finalize };
+}
+
+async function walkAndProcessDirectory(
+  dirHandle: FileSystemDirectoryHandle,
+  processFile: (relativePath: string, file: File, format: AudioFormat) => Promise<void>,
+  prefix = ''
+): Promise<void> {
+  const iter = (
+    dirHandle as FileSystemDirectoryHandle & {
+      entries: () => AsyncIterable<[string, FileSystemHandle]>;
+    }
+  ).entries();
+
+  for await (const [name, entry] of iter) {
+    if (name.startsWith('.')) continue;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (entry.kind === 'directory') {
+      await walkAndProcessDirectory(entry as FileSystemDirectoryHandle, processFile, rel);
+    } else if (entry.kind === 'file') {
+      const fmt = detectFormatFromName(name);
+      if (fmt) {
+        const file = await (entry as FileSystemFileHandle).getFile();
+        await processFile(rel, file, fmt);
+      }
+    }
+  }
+}
+
 export async function indexDirectoryHandle(
   dirHandle: FileSystemDirectoryHandle,
-  onProgress?: (progress: ScanProgress) => void
+  onProgress?: (progress: ScanProgress) => void,
+  onBatchSynced?: ScanBatchCallback
 ): Promise<{ directoryName: string; summary: SyncResult }> {
-  onProgress?.({ phase: 'walking', total: 0, processed: 0 });
-  const discovered = await walkDirectoryHandle(dirHandle);
-  const summary = await performIncrementalSync(dirHandle.name, discovered, onProgress);
+  onProgress?.({ phase: 'walking', total: 0, processed: 0, addedSoFar: 0 });
+  const ctx = await createStreamingSyncContext(
+    dirHandle.name,
+    0,
+    onProgress,
+    onBatchSynced
+  );
+  await walkAndProcessDirectory(dirHandle, ctx.processFile);
+  const summary = await ctx.finalize();
   return { directoryName: dirHandle.name, summary };
 }
 
 export async function indexFileList(
   files: FileList,
-  onProgress?: (progress: ScanProgress) => void
+  onProgress?: (progress: ScanProgress) => void,
+  onBatchSynced?: ScanBatchCallback
 ): Promise<{ directoryName: string; summary: SyncResult }> {
-  onProgress?.({ phase: 'walking', total: files.length, processed: 0 });
-  const discovered: DiscoveredFile[] = [];
+  onProgress?.({ phase: 'walking', total: files.length, processed: 0, addedSoFar: 0 });
   let rootName = 'Selected Music Folder';
+  const audioItems: Array<{ relPath: string; file: File; fmt: AudioFormat }> = [];
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -250,9 +351,18 @@ export async function indexFileList(
       rootName = parts[0];
     }
     const relPath = parts.length > 1 ? parts.slice(1).join('/') : relRaw;
-    discovered.push({ relativePath: relPath, file, format: fmt });
+    audioItems.push({ relPath, file, fmt });
   }
 
-  const summary = await performIncrementalSync(rootName, discovered, onProgress);
+  const ctx = await createStreamingSyncContext(
+    rootName,
+    audioItems.length,
+    onProgress,
+    onBatchSynced
+  );
+  for (const item of audioItems) {
+    await ctx.processFile(item.relPath, item.file, item.fmt);
+  }
+  const summary = await ctx.finalize();
   return { directoryName: rootName, summary };
 }

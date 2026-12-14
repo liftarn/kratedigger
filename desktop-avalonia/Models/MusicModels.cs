@@ -194,6 +194,7 @@ public sealed partial class TrackItem : ObservableObject
     public string? MbidRelease { get; set; }
     public string? MbidArtist { get; set; }
     public bool Missing { get; set; }
+    public bool NeedsEnrichment { get; set; }
 
     [ObservableProperty] private int _indexNumber;
     [ObservableProperty] private bool _isCurrent;
@@ -263,7 +264,8 @@ public sealed record TrackFingerprint(
     string FilePath,
     long FileMtimeUtcTicks,
     long FileSize,
-    bool Missing
+    bool Missing,
+    bool NeedsEnrichment
 );
 
 public sealed record SyncSummary(
@@ -275,10 +277,14 @@ public sealed record SyncSummary(
 );
 
 public sealed record ClementineImportResult(
+    int ClementineTracksTotal,
     int ClementineTracksWithPlays,
     int MatchedTracks,
     int UpdatedTracks,
-    int UnchangedTracks
+    int UnchangedTracks,
+    int ImportedTracks,
+    int NeedsEnrichmentCount,
+    string? InferredMusicDirectory
 );
 
 public sealed class ArtistStatItem

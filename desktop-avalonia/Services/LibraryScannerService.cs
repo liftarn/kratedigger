@@ -39,11 +39,27 @@ public sealed class LibraryScannerService : IDisposable
         return distinct.Length > 0 ? string.Join(";", distinct) : null;
     }
 
+    public sealed record ScanBatchProgress(
+        int CheckedFiles,
+        int AddedOrUpdatedSoFar,
+        string CurrentFileName,
+        bool HasDbChanges
+    );
+
+    public sealed record EnrichmentProgress(
+        int ProcessedCount,
+        int TotalPendingAtStart,
+        string CurrentFileName,
+        bool HasDbChanges
+    );
+
     private readonly DatabaseService _db;
     private readonly SemaphoreSlim _scanLock = new(1, 1);
     private FileSystemWatcher? _watcher;
 
     public event Action<SyncSummary>? DirectorySynced;
+    public event Action<ScanBatchProgress>? ScanProgressChanged;
+    public event Action<EnrichmentProgress>? EnrichmentProgressChanged;
 
     public LibraryScannerService(DatabaseService db)
     {
@@ -52,6 +68,7 @@ public sealed class LibraryScannerService : IDisposable
 
     public async Task<SyncSummary> ScanDirectoryAsync(
         string directoryPath,
+        bool skipPendingEnrichment = false,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
@@ -66,7 +83,12 @@ public sealed class LibraryScannerService : IDisposable
             {
                 var fingerprints = _db.GetFingerprints();
                 var presentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var upserts = new List<TrackItem>();
+                var batchUpserts = new List<TrackItem>();
+                int totalAdded = 0, totalUpdated = 0, totalRestored = 0, totalMarkedMissing = 0;
+                int checkedFiles = 0, upsertedSoFar = 0;
+                bool isFirstBatch = true;
+                long lastFlushTick = Environment.TickCount64;
+                long lastProgressTick = lastFlushTick;
 
                 foreach (var filePath in Directory.EnumerateFiles(directoryPath, "*.*", SearchOption.AllDirectories))
                 {
@@ -75,25 +97,122 @@ public sealed class LibraryScannerService : IDisposable
                     if (!SupportedExtensions.Contains(ext)) continue;
 
                     presentPaths.Add(filePath);
+                    checkedFiles++;
                     var info = new FileInfo(filePath);
                     var mtime = info.LastWriteTimeUtc.Ticks;
                     var size = info.Length;
 
                     if (fingerprints.TryGetValue(filePath, out var existing) &&
                         !existing.Missing &&
-                        existing.FileMtimeUtcTicks == mtime &&
-                        existing.FileSize == size)
+                        existing.FileSize == size &&
+                        (existing.FileMtimeUtcTicks == mtime || (skipPendingEnrichment && existing.NeedsEnrichment)))
                     {
+                        var nowTick = Environment.TickCount64;
+                        if (nowTick - lastProgressTick >= 400)
+                        {
+                            lastProgressTick = nowTick;
+                            ScanProgressChanged?.Invoke(new ScanBatchProgress(checkedFiles, upsertedSoFar, info.Name, false));
+                        }
                         continue;
                     }
 
-                    upserts.Add(ReadTrackMetadata(filePath, info, ext));
+                    batchUpserts.Add(ReadTrackMetadata(filePath, info, ext));
+
+                    var tick = Environment.TickCount64;
+                    var flushLimit = isFirstBatch ? 10 : 25;
+                    if (batchUpserts.Count >= flushLimit || (batchUpserts.Count > 0 && tick - lastFlushTick >= 800))
+                    {
+                        var partial = _db.SyncTracks(batchUpserts, presentPaths, fullScan: false);
+                        totalAdded += partial.Added;
+                        totalUpdated += partial.Updated;
+                        totalRestored += partial.Restored;
+                        upsertedSoFar += batchUpserts.Count;
+                        isFirstBatch = false;
+                        batchUpserts.Clear();
+                        lastFlushTick = tick;
+                        lastProgressTick = tick;
+                        ScanProgressChanged?.Invoke(new ScanBatchProgress(checkedFiles, upsertedSoFar, info.Name, true));
+                    }
                 }
 
-                var summary = _db.SyncTracks(upserts, presentPaths, fullScan: true);
+                var finalSummary = _db.SyncTracks(batchUpserts, presentPaths, fullScan: true);
+                totalAdded += finalSummary.Added;
+                totalUpdated += finalSummary.Updated;
+                totalRestored += finalSummary.Restored;
+                totalMarkedMissing += finalSummary.MarkedMissing;
+                var totalUnchanged = Math.Max(0, presentPaths.Count - totalAdded - totalUpdated - totalRestored);
+                var summary = new SyncSummary(totalAdded, totalUpdated, totalRestored, totalMarkedMissing, totalUnchanged);
+
                 _db.SetSetting("music_directory", directoryPath);
                 DirectorySynced?.Invoke(summary);
                 return summary;
+            }, ct);
+        }
+        finally
+        {
+            _scanLock.Release();
+        }
+    }
+
+    public async Task<int> EnrichImportedTracksAsync(CancellationToken ct = default)
+    {
+        await _scanLock.WaitAsync(ct);
+        try
+        {
+            return await Task.Run(async () =>
+            {
+                var totalPending = _db.GetPendingEnrichmentCount();
+                if (totalPending == 0) return 0;
+
+                int processed = 0;
+                bool isFirstBatch = true;
+
+                while (!ct.IsCancellationRequested)
+                {
+                    var batchSize = isFirstBatch ? 10 : 25;
+                    var batch = _db.GetTracksNeedingEnrichment(batchSize);
+                    if (batch.Count == 0) break;
+
+                    var updates = new List<(long Id, TrackItem? Metadata, bool MarkMissing)>(batch.Count);
+                    var lastFileName = string.Empty;
+
+                    foreach (var (id, filePath, _, _) in batch)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        lastFileName = Path.GetFileName(filePath);
+
+                        if (File.Exists(filePath))
+                        {
+                            try
+                            {
+                                var info = new FileInfo(filePath);
+                                var ext = Path.GetExtension(filePath);
+                                var meta = ReadTrackMetadata(filePath, info, ext);
+                                updates.Add((id, meta, false));
+                            }
+                            catch
+                            {
+                                updates.Add((id, null, false));
+                            }
+                        }
+                        else
+                        {
+                            var parentDir = Path.GetDirectoryName(filePath);
+                            var parentExists = !string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir);
+                            updates.Add((id, null, parentExists));
+                        }
+
+                        processed++;
+                        await Task.Delay(4, ct);
+                    }
+
+                    _db.ApplyEnrichmentBatch(updates);
+                    isFirstBatch = false;
+                    EnrichmentProgressChanged?.Invoke(new EnrichmentProgress(processed, totalPending, lastFileName, HasDbChanges: true));
+                    await Task.Delay(25, ct);
+                }
+
+                return processed;
             }, ct);
         }
         finally
@@ -107,25 +226,39 @@ public sealed class LibraryScannerService : IDisposable
         StopWatching();
         if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath)) return;
 
-        _watcher = new FileSystemWatcher(directoryPath)
+        try
         {
-            IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
-        };
+            _watcher = new FileSystemWatcher(directoryPath)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+            };
 
-        _watcher.Created += async (_, _) => await SafeScanAsync(directoryPath);
-        _watcher.Changed += async (_, _) => await SafeScanAsync(directoryPath);
-        _watcher.Deleted += async (_, _) => await SafeScanAsync(directoryPath);
-        _watcher.Renamed += async (_, _) => await SafeScanAsync(directoryPath);
-        _watcher.EnableRaisingEvents = true;
+            _watcher.Created += async (_, _) => await SafeScanAsync(directoryPath);
+            _watcher.Changed += async (_, _) => await SafeScanAsync(directoryPath);
+            _watcher.Deleted += async (_, _) => await SafeScanAsync(directoryPath);
+            _watcher.Renamed += async (_, _) => await SafeScanAsync(directoryPath);
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch
+        {
+            StopWatching();
+        }
     }
 
     public void StopWatching()
     {
         if (_watcher is not null)
         {
-            _watcher.EnableRaisingEvents = false;
-            _watcher.Dispose();
+            try
+            {
+                _watcher.EnableRaisingEvents = false;
+                _watcher.Dispose();
+            }
+            catch
+            {
+                // Ignore watcher teardown errors
+            }
             _watcher = null;
         }
     }
@@ -134,7 +267,7 @@ public sealed class LibraryScannerService : IDisposable
     {
         try
         {
-            await ScanDirectoryAsync(directoryPath);
+            await ScanDirectoryAsync(directoryPath, skipPendingEnrichment: true);
         }
         catch
         {

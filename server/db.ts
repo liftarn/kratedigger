@@ -34,7 +34,9 @@ export interface ScrobbleProviderInternal {
   last_sync_at: string | null;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.KRATEDIGGER_DATA_DIR?.trim()
+  ? path.resolve(process.env.KRATEDIGGER_DATA_DIR.trim())
+  : path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_PATH = path.join(DATA_DIR, 'aether.db');
 

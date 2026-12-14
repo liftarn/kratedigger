@@ -125,7 +125,7 @@ export default function App() {
     setSortDirection('asc');
   };
 
-  const fetchTracks = useCallback(async () => {
+  const fetchTracks = useCallback(async (silent = false) => {
     const params = new URLSearchParams();
     if (nav.type === 'smart') {
       params.set('view', nav.key);
@@ -140,7 +140,9 @@ export default function App() {
       params.set('dir', sortDirection);
     }
 
-    setTracksLoading(true);
+    if (!silent) {
+      setTracksLoading(true);
+    }
     try {
       const res = await fetch(`/api/tracks?${params.toString()}`);
       const json = (await res.json()) as {
@@ -150,7 +152,9 @@ export default function App() {
       setTracks(json.tracks);
       setCounts(json.counts);
     } finally {
-      setTracksLoading(false);
+      if (!silent) {
+        setTracksLoading(false);
+      }
     }
   }, [nav, searchQuery, sortColumn, sortDirection]);
 
@@ -210,11 +214,19 @@ export default function App() {
   const runHandleScan = useCallback(
     async (handle: FileSystemDirectoryHandle, isStartup = false) => {
       setScanning(true);
-      setScanProgress({ phase: 'walking', total: 0, processed: 0 });
+      setScanProgress({ phase: 'walking', total: 0, processed: 0, addedSoFar: 0 });
       try {
         const { directoryName, summary } = await indexDirectoryHandle(
           handle,
-          setScanProgress
+          setScanProgress,
+          async () => {
+            setNeedsFolderRelink(false);
+            setSettings((prev) => ({
+              ...prev,
+              indexed_directory_name: handle.name,
+            }));
+            await fetchTracks(true);
+          }
         );
         setNeedsFolderRelink(false);
         setSettings((prev) => ({
@@ -222,7 +234,7 @@ export default function App() {
           indexed_directory_name: directoryName,
           last_indexed_at: new Date().toISOString(),
         }));
-        await Promise.all([fetchTracks(), fetchPlaylists()]);
+        await Promise.all([fetchTracks(true), fetchPlaylists()]);
         reportSyncSummary(summary, isStartup);
       } catch (err) {
         notify(
@@ -319,16 +331,23 @@ export default function App() {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     setScanning(true);
-    setScanProgress({ phase: 'walking', total: files.length, processed: 0 });
+    setScanProgress({ phase: 'walking', total: files.length, processed: 0, addedSoFar: 0 });
     try {
-      const { directoryName, summary } = await indexFileList(files, setScanProgress);
+      const { directoryName, summary } = await indexFileList(
+        files,
+        setScanProgress,
+        async () => {
+          setNeedsFolderRelink(false);
+          await fetchTracks(true);
+        }
+      );
       setNeedsFolderRelink(false);
       setSettings((prev) => ({
         ...prev,
         indexed_directory_name: directoryName,
         last_indexed_at: new Date().toISOString(),
       }));
-      await Promise.all([fetchTracks(), fetchPlaylists()]);
+      await Promise.all([fetchTracks(true), fetchPlaylists()]);
       reportSyncSummary(summary, false);
     } catch (err) {
       notify(

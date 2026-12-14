@@ -46,9 +46,9 @@ public sealed class AudioPlayerService : IDisposable
 
     public AudioPlayerService()
     {
-        TryInitializeDevice();
         _pollTimer = new Timer(250);
         _pollTimer.Elapsed += OnTick;
+        _ = System.Threading.Tasks.Task.Run(TryInitializeDevice);
     }
 
     private void TryInitializeDevice()
