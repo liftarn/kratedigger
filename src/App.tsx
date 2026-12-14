@@ -104,6 +104,7 @@ export default function App() {
   const lastAudioTimeRef = useRef(0);
   const scrobbledRef = useRef(false);
   const recordingPlayRef = useRef(false);
+  const dynamicSmartQueueRef = useRef<'never_played' | 'forgotten' | null>(null);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -425,6 +426,7 @@ export default function App() {
     setCurrentTrack(null);
     setIsPlaying(false);
     setPlayQueue([]);
+    dynamicSmartQueueRef.current = null;
     const res = await fetch('/api/library', { method: 'DELETE' });
     if (res.ok) {
       const json = (await res.json()) as {
@@ -530,6 +532,10 @@ export default function App() {
 
   const handlePlayAll = (doShuffle: boolean) => {
     if (tracks.length === 0) return;
+    dynamicSmartQueueRef.current =
+      nav.type === 'smart' && (nav.key === 'never_played' || nav.key === 'forgotten')
+        ? nav.key
+        : null;
     setShuffle(doShuffle);
     const list = doShuffle
       ? [...tracks].sort(() => Math.random() - 0.5)
@@ -617,7 +623,24 @@ export default function App() {
           }
 
           if (nav.type === 'smart') {
-            fetchTracks().catch(() => {});
+            fetchTracks(true).catch(() => {});
+          }
+          if (dynamicSmartQueueRef.current) {
+            const activeView = dynamicSmartQueueRef.current;
+            fetch(`/api/tracks?view=${encodeURIComponent(activeView)}`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((dynJson: { tracks?: TrackRecord[]; counts?: SmartPlaylistCounts } | null) => {
+                if (!dynJson?.tracks) return;
+                if (dynJson.counts) {
+                  setCounts(dynJson.counts);
+                }
+                setPlayQueue((prev) => {
+                  const existingIds = new Set(prev.map((t) => t.id));
+                  const additions = dynJson.tracks!.filter((t) => !existingIds.has(t.id));
+                  return additions.length > 0 ? [...prev, ...additions] : prev;
+                });
+              })
+              .catch(() => {});
           }
           if (nav.type === 'settings') {
             fetchScrobbling().catch(() => {});
@@ -881,7 +904,13 @@ export default function App() {
               playlists={playlists}
               onSearchChange={setSearchQuery}
               onSortChange={handleSortChange}
-              onPlayTrack={(t, list) => startTrackPlayback(t, list)}
+              onPlayTrack={(t, list) => {
+                dynamicSmartQueueRef.current =
+                  nav.type === 'smart' && (nav.key === 'never_played' || nav.key === 'forgotten')
+                    ? nav.key
+                    : null;
+                startTrackPlayback(t, list);
+              }}
               onPlayAll={handlePlayAll}
               onToggleLike={handleToggleLike}
               onSelectFolder={handleSelectFolder}
@@ -897,7 +926,10 @@ export default function App() {
               loading={statsLoading}
               period={statsPeriod}
               onPeriodChange={setStatsPeriod}
-              onPlayTrack={(t, list) => startTrackPlayback(t, list)}
+              onPlayTrack={(t, list) => {
+                dynamicSmartQueueRef.current = null;
+                startTrackPlayback(t, list);
+              }}
             />
           )}
 

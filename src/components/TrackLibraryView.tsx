@@ -80,7 +80,7 @@ function getHeaderMeta(
           kicker: 'Smart Playlist · Live Query',
           title: 'Never Played',
           description:
-            'Tracks indexed from your music folder that currently have zero recorded plays.',
+            'A random selection of 20 unplayed tracks — listened tracks are replaced with new ones automatically.',
           seed: 'smart-never-played',
         };
       case 'forgotten':
@@ -88,7 +88,7 @@ function getHeaderMeta(
           kicker: 'Smart Playlist · Live Query',
           title: 'Forgotten Tracks',
           description:
-            'Previously played tracks ordered by longest time since your last listen.',
+            'Up to 20 previously played tracks ordered by longest time since your last listen — listened tracks are replaced with new ones automatically.',
           seed: 'smart-forgotten-tracks',
         };
       case 'recently_played':

@@ -90,6 +90,16 @@ db.exec(`
     PRIMARY KEY (playlist_id, track_id)
   );
 
+  CREATE TABLE IF NOT EXISTS never_played_selection (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS forgotten_selection (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0
+  );
+
   CREATE TABLE IF NOT EXISTS play_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -148,6 +158,18 @@ ensureColumn('tracks', 'mbid_artist', 'TEXT');
 ensureColumn('scrobble_queue', 'mbid_recording', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('scrobble_queue', 'mbid_release', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('scrobble_queue', 'mbid_artist', "TEXT NOT NULL DEFAULT ''");
+
+db.exec(`
+  UPDATE tracks
+  SET play_count = CASE
+    WHEN (SELECT COUNT(*) FROM play_events pe WHERE pe.track_id = tracks.id) > 0
+      THEN (SELECT COUNT(*) FROM play_events pe WHERE pe.track_id = tracks.id)
+    WHEN last_played_at IS NOT NULL AND last_played_at != ''
+      THEN 1
+    ELSE 0
+  END
+  WHERE play_count < 0 OR play_count > 100000;
+`);
 
 // Seed default settings and scrobble provider rows (no built-in audio tracks)
 const seedSettingStmt = db.prepare(
@@ -450,6 +472,121 @@ export function syncLibraryTracks(input: {
   };
 }
 
+function syncNeverPlayedSelection(): void {
+  const targetCount = 20;
+
+  db.exec(`
+    DELETE FROM never_played_selection
+    WHERE track_id NOT IN (
+      SELECT id FROM tracks WHERE missing = 0 AND play_count = 0
+    )
+  `);
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS count FROM never_played_selection')
+    .get() as { count: number };
+  const currentCount = Number(countRow?.count ?? 0);
+
+  if (currentCount < targetCount) {
+    const maxRow = db
+      .prepare('SELECT COALESCE(MAX(position), -1) AS max_pos FROM never_played_selection')
+      .get() as { max_pos: number };
+    let nextPos = Number(maxRow?.max_pos ?? -1) + 1;
+
+    const candidates = db
+      .prepare(`
+        SELECT id
+        FROM tracks
+        WHERE missing = 0 AND play_count = 0
+          AND id NOT IN (SELECT track_id FROM never_played_selection)
+        ORDER BY RANDOM()
+        LIMIT ?
+      `)
+      .all(targetCount - currentCount) as Array<{ id: number }>;
+
+    const insertStmt = db.prepare(
+      'INSERT OR IGNORE INTO never_played_selection (track_id, position) VALUES (?, ?)'
+    );
+    for (const row of candidates) {
+      insertStmt.run(Number(row.id), nextPos++);
+    }
+  } else if (currentCount > targetCount) {
+    db.prepare(`
+      DELETE FROM never_played_selection
+      WHERE track_id NOT IN (
+        SELECT track_id FROM never_played_selection ORDER BY position ASC LIMIT ?
+      )
+    `).run(targetCount);
+  }
+}
+
+function syncForgottenSelection(excludeTrackId?: number): void {
+  const targetCount = 20;
+
+  if (typeof excludeTrackId === 'number' && Number.isFinite(excludeTrackId)) {
+    db.prepare(`
+      DELETE FROM forgotten_selection
+      WHERE track_id = ?
+         OR track_id NOT IN (
+        SELECT id FROM tracks WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
+      )
+    `).run(excludeTrackId);
+  } else {
+    db.exec(`
+      DELETE FROM forgotten_selection
+      WHERE track_id NOT IN (
+        SELECT id FROM tracks WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
+      )
+    `);
+  }
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS count FROM forgotten_selection')
+    .get() as { count: number };
+  const currentCount = Number(countRow?.count ?? 0);
+
+  if (currentCount < targetCount) {
+    const maxRow = db
+      .prepare('SELECT COALESCE(MAX(position), -1) AS max_pos FROM forgotten_selection')
+      .get() as { max_pos: number };
+    let nextPos = Number(maxRow?.max_pos ?? -1) + 1;
+
+    const hasExclude = typeof excludeTrackId === 'number' && Number.isFinite(excludeTrackId);
+    const orderExpr = hasExclude
+      ? 'CASE WHEN id = ? THEN 1 ELSE 0 END ASC, last_played_at ASC, play_count ASC'
+      : 'last_played_at ASC, play_count ASC';
+
+    const stmt = db.prepare(`
+      SELECT id
+      FROM tracks
+      WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
+        AND id NOT IN (SELECT track_id FROM forgotten_selection)
+      ORDER BY ${orderExpr}
+      LIMIT ?
+    `);
+
+    const candidates = (
+      hasExclude
+        ? stmt.all(excludeTrackId!, targetCount - currentCount)
+        : stmt.all(targetCount - currentCount)
+    ) as Array<{ id: number }>;
+
+    const insertStmt = db.prepare(
+      'INSERT OR IGNORE INTO forgotten_selection (track_id, position) VALUES (?, ?)'
+    );
+    for (const row of candidates) {
+      insertStmt.run(Number(row.id), nextPos++);
+    }
+  } else if (currentCount > targetCount) {
+    db.prepare(`
+      DELETE FROM forgotten_selection
+      WHERE track_id NOT IN (
+        SELECT track_id FROM forgotten_selection ORDER BY position ASC LIMIT ?
+      )
+    `).run(targetCount);
+  }
+}
+
 export function getTracks(params: {
   view?: string;
   playlistId?: number;
@@ -471,12 +608,16 @@ export function getTracks(params: {
   } else {
     switch (params.view) {
       case 'never_played':
+        syncNeverPlayedSelection();
+        joinClause = 'INNER JOIN never_played_selection nps ON nps.track_id = t.id';
         conditions.push('t.play_count = 0');
-        defaultOrder = 't.artist ASC, t.album ASC, t.title ASC';
+        defaultOrder = 'nps.position ASC';
         break;
       case 'forgotten':
+        syncForgottenSelection();
+        joinClause = 'INNER JOIN forgotten_selection fs ON fs.track_id = t.id';
         conditions.push('t.play_count > 0 AND t.last_played_at IS NOT NULL');
-        defaultOrder = 't.last_played_at ASC, t.play_count ASC';
+        defaultOrder = 'fs.position ASC';
         break;
       case 'recently_played':
         conditions.push('t.last_played_at IS NOT NULL');
@@ -522,7 +663,12 @@ export function getTracks(params: {
     }
   }
 
-  const limitClause = params.view === 'recently_played' && !params.sort ? 'LIMIT 100' : '';
+  const limitClause =
+    params.view === 'never_played' || params.view === 'forgotten'
+      ? 'LIMIT 20'
+      : params.view === 'recently_played' && !params.sort
+        ? 'LIMIT 100'
+        : '';
   const sql = `
     SELECT t.*
     FROM tracks t
@@ -559,8 +705,8 @@ export function getSmartCounts(): SmartPlaylistCounts {
 
   return {
     library: Number(row.library ?? 0),
-    never_played: Number(row.never_played ?? 0),
-    forgotten: Number(row.forgotten ?? 0),
+    never_played: Math.min(20, Number(row.never_played ?? 0)),
+    forgotten: Math.min(20, Number(row.forgotten ?? 0)),
     recently_played: Math.min(100, Number(row.recently_played ?? 0)),
     loved: Number(row.loved ?? 0),
   };
@@ -594,6 +740,8 @@ export function recordTrackPlay(trackId: number, durationListenedSec: number): T
     db.prepare(
       'INSERT INTO play_events (track_id, played_at, duration_listened_sec) VALUES (?, ?, ?)'
     ).run(trackId, now, safeDuration);
+    syncNeverPlayedSelection();
+    syncForgottenSelection(trackId);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -605,6 +753,8 @@ export function recordTrackPlay(trackId: number, durationListenedSec: number): T
 export function clearLibrary(): void {
   db.exec('BEGIN IMMEDIATE');
   try {
+    db.prepare('DELETE FROM never_played_selection').run();
+    db.prepare('DELETE FROM forgotten_selection').run();
     db.prepare('DELETE FROM play_events').run();
     db.prepare('DELETE FROM playlist_tracks').run();
     db.prepare('DELETE FROM tracks').run();
@@ -1256,11 +1406,20 @@ export function importClementineDatabase(clementineDbPath: string): ClementineIm
 
     const mergedTargets = new Map<number, { playCount: number; lastPlayedMs: number }>();
 
+    const maxValidUnix = Math.floor(Date.now() / 1000) + 86400;
     for (const cr of clemRows) {
-      const clemPlayCount = Math.max(0, Math.floor(Number(cr.playcount ?? 0)));
       const clemLastUnix = Number(cr.lastplayed ?? -1);
       const clemLastMs =
-        Number.isFinite(clemLastUnix) && clemLastUnix > 0 ? Math.round(clemLastUnix * 1000) : 0;
+        Number.isFinite(clemLastUnix) && clemLastUnix > 0 && clemLastUnix <= maxValidUnix
+          ? Math.round(clemLastUnix * 1000)
+          : 0;
+      const rawPlayCount = Number(cr.playcount ?? 0);
+      const clemPlayCount =
+        Number.isFinite(rawPlayCount) && rawPlayCount > 0 && rawPlayCount <= 100_000
+          ? Math.floor(rawPlayCount)
+          : clemLastMs > 0
+            ? 1
+            : 0;
 
       if (clemPlayCount === 0 && clemLastMs === 0) continue;
 
@@ -1351,7 +1510,9 @@ export function importClementineDatabase(clementineDbPath: string): ClementineIm
         const current = localById.get(trackId);
         if (!current) continue;
 
-        const nextPlayCount = Math.max(current.playCount, target.playCount);
+        const safeCurrentPlayCount =
+          current.playCount >= 0 && current.playCount <= 100_000 ? current.playCount : 0;
+        const nextPlayCount = Math.max(safeCurrentPlayCount, target.playCount);
         const nextLastIso =
           target.lastPlayedMs > current.lastPlayedMs
             ? new Date(target.lastPlayedMs).toISOString()
@@ -1364,6 +1525,11 @@ export function importClementineDatabase(clementineDbPath: string): ClementineIm
           unchangedTracks++;
         }
       }
+      if (updatedTracks > 0) {
+        db.prepare('DELETE FROM forgotten_selection').run();
+      }
+      syncNeverPlayedSelection();
+      syncForgottenSelection();
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
