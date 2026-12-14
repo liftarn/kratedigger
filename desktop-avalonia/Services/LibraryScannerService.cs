@@ -56,6 +56,7 @@ public sealed class LibraryScannerService : IDisposable
     private readonly DatabaseService _db;
     private readonly SemaphoreSlim _scanLock = new(1, 1);
     private FileSystemWatcher? _watcher;
+    private CancellationTokenSource? _watcherDebounceCts;
 
     public event Action<SyncSummary>? DirectorySynced;
     public event Action<ScanBatchProgress>? ScanProgressChanged;
@@ -90,17 +91,35 @@ public sealed class LibraryScannerService : IDisposable
                 long lastFlushTick = Environment.TickCount64;
                 long lastProgressTick = lastFlushTick;
 
-                foreach (var filePath in Directory.EnumerateFiles(directoryPath, "*.*", SearchOption.AllDirectories))
+                var enumOptions = new EnumerationOptions
+                {
+                    IgnoreInaccessible = true,
+                    RecurseSubdirectories = true
+                };
+
+                foreach (var filePath in Directory.EnumerateFiles(directoryPath, "*.*", enumOptions))
                 {
                     ct.ThrowIfCancellationRequested();
                     var ext = Path.GetExtension(filePath);
                     if (!SupportedExtensions.Contains(ext)) continue;
 
+                    FileInfo info;
+                    long mtime;
+                    long size;
+                    try
+                    {
+                        info = new FileInfo(filePath);
+                        if (!info.Exists) continue;
+                        mtime = info.LastWriteTimeUtc.Ticks;
+                        size = info.Length;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
                     presentPaths.Add(filePath);
                     checkedFiles++;
-                    var info = new FileInfo(filePath);
-                    var mtime = info.LastWriteTimeUtc.Ticks;
-                    var size = info.Length;
 
                     if (fingerprints.TryGetValue(filePath, out var existing) &&
                         !existing.Missing &&
@@ -108,7 +127,7 @@ public sealed class LibraryScannerService : IDisposable
                         (existing.FileMtimeUtcTicks == mtime || (skipPendingEnrichment && existing.NeedsEnrichment)))
                     {
                         var nowTick = Environment.TickCount64;
-                        if (nowTick - lastProgressTick >= 400)
+                        if (nowTick - lastProgressTick >= 350)
                         {
                             lastProgressTick = nowTick;
                             ScanProgressChanged?.Invoke(new ScanBatchProgress(checkedFiles, upsertedSoFar, info.Name, false));
@@ -117,10 +136,11 @@ public sealed class LibraryScannerService : IDisposable
                     }
 
                     batchUpserts.Add(ReadTrackMetadata(filePath, info, ext));
+                    Thread.Sleep(1);
 
                     var tick = Environment.TickCount64;
-                    var flushLimit = isFirstBatch ? 10 : 25;
-                    if (batchUpserts.Count >= flushLimit || (batchUpserts.Count > 0 && tick - lastFlushTick >= 800))
+                    var flushLimit = isFirstBatch ? 10 : 75;
+                    if (batchUpserts.Count >= flushLimit || (batchUpserts.Count > 0 && tick - lastFlushTick >= 1500))
                     {
                         var partial = _db.SyncTracks(batchUpserts, presentPaths, fullScan: false);
                         totalAdded += partial.Added;
@@ -169,7 +189,7 @@ public sealed class LibraryScannerService : IDisposable
 
                 while (!ct.IsCancellationRequested)
                 {
-                    var batchSize = isFirstBatch ? 10 : 25;
+                    var batchSize = isFirstBatch ? 10 : 50;
                     var batch = _db.GetTracksNeedingEnrichment(batchSize);
                     if (batch.Count == 0) break;
 
@@ -209,7 +229,7 @@ public sealed class LibraryScannerService : IDisposable
                     _db.ApplyEnrichmentBatch(updates);
                     isFirstBatch = false;
                     EnrichmentProgressChanged?.Invoke(new EnrichmentProgress(processed, totalPending, lastFileName, HasDbChanges: true));
-                    await Task.Delay(25, ct);
+                    await Task.Delay(40, ct);
                 }
 
                 return processed;
@@ -234,10 +254,10 @@ public sealed class LibraryScannerService : IDisposable
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
             };
 
-            _watcher.Created += async (_, _) => await SafeScanAsync(directoryPath);
-            _watcher.Changed += async (_, _) => await SafeScanAsync(directoryPath);
-            _watcher.Deleted += async (_, _) => await SafeScanAsync(directoryPath);
-            _watcher.Renamed += async (_, _) => await SafeScanAsync(directoryPath);
+            _watcher.Created += (_, _) => ScheduleWatcherScan(directoryPath);
+            _watcher.Changed += (_, _) => ScheduleWatcherScan(directoryPath);
+            _watcher.Deleted += (_, _) => ScheduleWatcherScan(directoryPath);
+            _watcher.Renamed += (_, _) => ScheduleWatcherScan(directoryPath);
             _watcher.EnableRaisingEvents = true;
         }
         catch
@@ -248,6 +268,10 @@ public sealed class LibraryScannerService : IDisposable
 
     public void StopWatching()
     {
+        _watcherDebounceCts?.Cancel();
+        _watcherDebounceCts?.Dispose();
+        _watcherDebounceCts = null;
+
         if (_watcher is not null)
         {
             try
@@ -263,16 +287,26 @@ public sealed class LibraryScannerService : IDisposable
         }
     }
 
-    private async Task SafeScanAsync(string directoryPath)
+    private void ScheduleWatcherScan(string directoryPath)
     {
-        try
+        _watcherDebounceCts?.Cancel();
+        _watcherDebounceCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _watcherDebounceCts = cts;
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
         {
-            await ScanDirectoryAsync(directoryPath, skipPendingEnrichment: true);
-        }
-        catch
-        {
-            // Watcher scans are best-effort
-        }
+            try
+            {
+                await Task.Delay(1500, token);
+                await ScanDirectoryAsync(directoryPath, skipPendingEnrichment: true, ct: token);
+            }
+            catch
+            {
+                // Watcher scans are best-effort
+            }
+        }, token);
     }
 
     private static TrackItem ReadTrackMetadata(string filePath, FileInfo info, string ext)

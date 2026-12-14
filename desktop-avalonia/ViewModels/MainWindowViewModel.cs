@@ -29,18 +29,23 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly LibraryScannerService _scanner;
     private readonly AudioPlayerService _player;
     private readonly ScrobblerService _scrobbler;
+    private readonly Func<long, byte[]?> _coverLoader;
 
     private List<TrackItem> _playQueue = [];
     private bool _isSyncingPosition;
     private bool _suppressStartupSave;
     private bool _suppressNextDirectorySyncedToast;
+    private bool _isManualOrStartupScanActive;
     private bool _initialized;
     private bool _disposed;
     private bool _pendingBackgroundRefresh;
     private bool _isRefreshingBackground;
     private long _lastBackgroundRefreshTick;
+    private int _headerCoverVersion;
     private CancellationTokenSource? _toastCts;
     private CancellationTokenSource? _enrichmentCts;
+    private CancellationTokenSource? _scanCts;
+    private CancellationTokenSource? _searchDebounceCts;
     private readonly Dictionary<ScrobbleProviderKind, CancellationTokenSource> _authPollTokens = new();
 
     // Navigation & Sidebar
@@ -125,7 +130,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _toastIsSuccess;
     [ObservableProperty] private bool _toastIsError;
 
-    public ObservableCollection<TrackItem> Tracks { get; } = [];
+    public BatchObservableCollection<TrackItem> Tracks { get; } = [];
     public ObservableCollection<PlaylistItem> Playlists { get; } = [];
     public ObservableCollection<TrackItem> UpNextTracks { get; } = [];
     public ObservableCollection<ArtistStatItem> TopArtists { get; } = [];
@@ -236,6 +241,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _scanner = new LibraryScannerService(_db);
         _player = new AudioPlayerService();
         _scrobbler = new ScrobblerService(_db);
+        _coverLoader = _db.GetTrackCoverArt;
 
         _player.PositionUpdated += (pos, dur) =>
         {
@@ -337,9 +343,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Dispatcher.UIThread.Post(async () =>
             {
-                if (_disposed) return;
+                if (_disposed || _isManualOrStartupScanActive) return;
                 LastIndexedAtRaw = _db.GetSetting("last_indexed_at", "");
-                await RefreshAllLibraryDataAsync();
+                await RefreshAllLibraryDataAsync(incremental: true);
                 if (_suppressNextDirectorySyncedToast)
                 {
                     _suppressNextDirectorySyncedToast = false;
@@ -580,10 +586,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             while (_pendingBackgroundRefresh && !_disposed)
             {
                 _pendingBackgroundRefresh = false;
+                var throttleMs = Tracks.Count < 50 ? 350 : 1500;
                 var elapsed = Environment.TickCount64 - _lastBackgroundRefreshTick;
-                if (elapsed < 700)
+                if (elapsed < throttleMs)
                 {
-                    await Task.Delay((int)(700 - elapsed));
+                    await Task.Delay((int)(throttleMs - elapsed));
                 }
 
                 if (_disposed) return;
@@ -635,6 +642,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ApplyTracks(List<TrackItem> rows, bool incremental)
     {
         bool inUserPlaylist = IsUserPlaylistView;
+        var prevSelectedId = SelectedTrack?.Id;
+
         if (incremental && Tracks.Count > 0 && rows.Count > 0)
         {
             var existingById = new Dictionary<long, TrackItem>(Tracks.Count);
@@ -647,11 +656,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             for (var rIdx = 0; rIdx < rows.Count; rIdx++)
             {
                 var row = rows[rIdx];
+                row.CoverArtLoader = _coverLoader;
+
                 if (existingById.TryGetValue(row.Id, out var reused) &&
                     reused.NeedsEnrichment == row.NeedsEnrichment &&
                     reused.FileMtimeUtcTicks == row.FileMtimeUtcTicks &&
                     reused.FileSize == row.FileSize &&
-                    reused.CoverArtBytes?.Length == row.CoverArtBytes?.Length)
+                    reused.CoverArtByteLength == row.CoverArtByteLength)
                 {
                     reused.IndexNumber = rIdx + 1;
                     reused.PlayCount = row.PlayCount;
@@ -673,44 +684,56 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                         CurrentTrack.MbidRecording ??= row.MbidRecording;
                         CurrentTrack.MbidRelease ??= row.MbidRelease;
                         CurrentTrack.MbidArtist ??= row.MbidArtist;
+                        if (CurrentTrack.CoverArtByteLength != row.CoverArtByteLength && row.CoverArtByteLength > 0)
+                        {
+                            CurrentTrack.RefreshCover(row.CoverArtByteLength, _coverLoader);
+                        }
                     }
                     targetList.Add(row);
                 }
             }
 
-            var targetIds = new HashSet<long>(targetList.Select(t => t.Id));
-            for (var i = Tracks.Count - 1; i >= 0; i--)
+            var targetIds = new HashSet<long>(targetList.Count);
+            foreach (var t in targetList) targetIds.Add(t.Id);
+
+            int diffCount = 0;
+            foreach (var existing in Tracks)
             {
-                if (!targetIds.Contains(Tracks[i].Id))
+                if (!targetIds.Contains(existing.Id)) diffCount++;
+            }
+            if (diffCount <= 15)
+            {
+                int checkLen = Math.Min(Tracks.Count, targetList.Count);
+                for (int i = 0; i < checkLen; i++)
                 {
-                    Tracks.RemoveAt(i);
+                    if (Tracks[i].Id != targetList[i].Id || !ReferenceEquals(Tracks[i], targetList[i]))
+                    {
+                        diffCount++;
+                        if (diffCount > 15) break;
+                    }
                 }
+                diffCount += Math.Abs(targetList.Count - Tracks.Count);
             }
 
-            for (var i = 0; i < targetList.Count; i++)
+            if (diffCount > 15)
             {
-                var target = targetList[i];
-                if (i < Tracks.Count && Tracks[i].Id == target.Id)
+                Tracks.ReplaceAll(targetList);
+            }
+            else
+            {
+                for (var i = Tracks.Count - 1; i >= 0; i--)
                 {
-                    if (!ReferenceEquals(Tracks[i], target))
+                    if (!targetIds.Contains(Tracks[i].Id))
                     {
-                        Tracks[i] = target;
+                        Tracks.RemoveAt(i);
                     }
                 }
-                else
+
+                for (var i = 0; i < targetList.Count; i++)
                 {
-                    var currentIdx = -1;
-                    for (var j = i + 1; j < Tracks.Count; j++)
+                    var target = targetList[i];
+                    if (i < Tracks.Count && Tracks[i].Id == target.Id)
                     {
-                        if (Tracks[j].Id == target.Id)
-                        {
-                            currentIdx = j;
-                            break;
-                        }
-                    }
-                    if (currentIdx >= 0)
-                    {
-                        Tracks.Move(currentIdx, i);
                         if (!ReferenceEquals(Tracks[i], target))
                         {
                             Tracks[i] = target;
@@ -718,23 +741,48 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     }
                     else
                     {
-                        Tracks.Insert(i, target);
+                        var currentIdx = -1;
+                        for (var j = i + 1; j < Tracks.Count; j++)
+                        {
+                            if (Tracks[j].Id == target.Id)
+                            {
+                                currentIdx = j;
+                                break;
+                            }
+                        }
+                        if (currentIdx >= 0)
+                        {
+                            Tracks.Move(currentIdx, i);
+                            if (!ReferenceEquals(Tracks[i], target))
+                            {
+                                Tracks[i] = target;
+                            }
+                        }
+                        else
+                        {
+                            Tracks.Insert(i, target);
+                        }
                     }
                 }
             }
         }
         else
         {
-            Tracks.Clear();
             int idx = 1;
             foreach (var t in rows)
             {
+                t.CoverArtLoader = _coverLoader;
                 t.IndexNumber = idx++;
                 t.IsCurrent = CurrentTrack?.Id == t.Id;
                 t.IsCurrentlyPlaying = t.IsCurrent && IsPlaying;
                 t.IsInUserPlaylist = inUserPlaylist;
-                Tracks.Add(t);
             }
+            Tracks.ReplaceAll(rows);
+        }
+
+        if (prevSelectedId.HasValue && SelectedTrack?.Id != prevSelectedId.Value)
+        {
+            SelectedTrack = Tracks.FirstOrDefault(t => t.Id == prevSelectedId.Value);
         }
 
         UpdateHeaderMeta();
@@ -790,7 +838,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             HeaderSeedBrush = FormatHelpers.GetSeedGradientBrush("krate-library-root");
         }
 
-        // Compute header cover collage (only for Smart / User playlists; Library always displays Crate icon)
+        // Compute header cover collage asynchronously (only for Smart / User playlists; Library always displays Crate icon)
+        var version = ++_headerCoverVersion;
         if (ActiveDestinationKind == NavDestinationKind.Library)
         {
             HeaderCover1 = HeaderCover2 = HeaderCover3 = HeaderCover4 = null;
@@ -798,17 +847,36 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         else
         {
-            var covers = Tracks
-                .Select(t => t.CoverBitmap)
-                .Where(b => b is not null)
-                .Take(4)
-                .ToList();
+            var dest = ActiveDestinationKind;
+            var smart = ActiveSmartPlaylist;
+            var playlistId = ActivePlaylist?.Id;
+            var search = SearchQuery;
 
-            HeaderCoverCount = covers.Count;
-            HeaderCover1 = covers.ElementAtOrDefault(0);
-            HeaderCover2 = covers.ElementAtOrDefault(1);
-            HeaderCover3 = covers.ElementAtOrDefault(2);
-            HeaderCover4 = covers.ElementAtOrDefault(3);
+            _ = Task.Run(() =>
+            {
+                var rawCovers = _db.GetPlaylistHeaderCovers(dest, smart, playlistId, search);
+                var decoded = new List<Bitmap>(4);
+                foreach (var bytes in rawCovers)
+                {
+                    var bmp = FormatHelpers.DecodeBitmap(bytes, 240);
+                    if (bmp is not null) decoded.Add(bmp);
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_disposed || version != _headerCoverVersion) return;
+                    HeaderCoverCount = decoded.Count;
+                    HeaderCover1 = decoded.ElementAtOrDefault(0);
+                    HeaderCover2 = decoded.ElementAtOrDefault(1);
+                    HeaderCover3 = decoded.ElementAtOrDefault(2);
+                    HeaderCover4 = decoded.ElementAtOrDefault(3);
+                    OnPropertyChanged(nameof(ShowCrateHeader));
+                    OnPropertyChanged(nameof(IsOneCover));
+                    OnPropertyChanged(nameof(IsTwoCovers));
+                    OnPropertyChanged(nameof(IsThreeCovers));
+                    OnPropertyChanged(nameof(IsFourCovers));
+                });
+            });
         }
 
         // Unboxed metadata strip (Library view only)
@@ -819,7 +887,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         var totalDur = Tracks.Sum(t => t.DurationSeconds);
         var trackWord = Tracks.Count == 1 ? "track" : "tracks";
-        var formats = Tracks.Select(t => t.Format.ToString()).Distinct().ToList();
+        var formats = Tracks.Select(t => t.Format).Distinct().Select(f => f.ToString()).ToList();
         var parts = new List<string>
         {
             folderLabel,
@@ -893,7 +961,42 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowLibraryMetadata));
     }
 
-    partial void OnSearchQueryChanged(string value) => RefreshTracks();
+    partial void OnSearchQueryChanged(string value) => _ = DebouncedSearchRefreshAsync();
+
+    private async Task DebouncedSearchRefreshAsync()
+    {
+        _searchDebounceCts?.Cancel();
+        _searchDebounceCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _searchDebounceCts = cts;
+        var token = cts.Token;
+
+        try
+        {
+            await Task.Delay(150, token);
+            var dest = ActiveDestinationKind;
+            var smart = ActiveSmartPlaylist;
+            var playlistId = ActivePlaylist?.Id;
+            var search = SearchQuery;
+            var sortCol = SortColumn;
+            var sortAsc = SortAscending;
+
+            var rows = await Task.Run(() =>
+                dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
+                    ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
+                    : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc),
+                token);
+
+            if (!token.IsCancellationRequested && !_disposed)
+            {
+                ApplyTracks(rows, incremental: false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer keystroke
+        }
+    }
     partial void OnIndexedDirectoryChanged(string value)
     {
         OnPropertyChanged(nameof(HasIndexedDirectory));
@@ -1190,15 +1293,21 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var target = folderPath ?? IndexedDirectory;
         if (string.IsNullOrWhiteSpace(target)) return;
 
+        _scanCts?.Cancel();
+        _scanCts?.Dispose();
+        _scanCts = new CancellationTokenSource();
+        var token = _scanCts.Token;
+
         IndexedDirectory = target;
         IsScanning = true;
+        _isManualOrStartupScanActive = true;
         ScanStatusText = isStartup && HasTracks
             ? $"Checking {target} for folder changes..."
             : $"Scanning {target} for MP3, FLAC, OGG, and WAV files...";
         _suppressNextDirectorySyncedToast = true;
         try
         {
-            var summary = await _scanner.ScanDirectoryAsync(target, skipPendingEnrichment: isStartup);
+            var summary = await _scanner.ScanDirectoryAsync(target, skipPendingEnrichment: isStartup, ct: token);
             _scanner.StartWatching(target);
             LastIndexedAtRaw = _db.GetSetting("last_indexed_at", "");
             await RefreshAllLibraryDataAsync(incremental: true);
@@ -1211,6 +1320,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 ShowToast($"Folder checked: all {summary.Unchanged} tracks are up to date.");
             }
         }
+        catch (OperationCanceledException)
+        {
+            _suppressNextDirectorySyncedToast = false;
+        }
         catch (Exception ex)
         {
             _suppressNextDirectorySyncedToast = false;
@@ -1218,6 +1331,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            _isManualOrStartupScanActive = false;
+            _suppressNextDirectorySyncedToast = false;
             IsScanning = false;
             ScanStatusText = string.Empty;
         }
@@ -1324,6 +1439,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void ClearLibrary()
     {
+        _scanCts?.Cancel();
+        _searchDebounceCts?.Cancel();
         _enrichmentCts?.Cancel();
         _player.Stop();
         _scanner.StopWatching();
@@ -1749,6 +1866,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _scanCts?.Cancel();
+        _scanCts?.Dispose();
+        _searchDebounceCts?.Cancel();
+        _searchDebounceCts?.Dispose();
         _enrichmentCts?.Cancel();
         _enrichmentCts?.Dispose();
         _toastCts?.Cancel();

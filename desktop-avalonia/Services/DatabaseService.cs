@@ -23,7 +23,7 @@ public sealed class DatabaseService
         {
             TryMigrateLegacyDatabase(DatabasePath, appData);
         }
-        _connectionString = $"Data Source={DatabasePath};Pooling=True;Default Timeout=5";
+        _connectionString = $"Data Source={DatabasePath};Pooling=True;Default Timeout=10";
         InitializeSchema();
     }
 
@@ -83,6 +83,9 @@ public sealed class DatabaseService
     {
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = "PRAGMA busy_timeout = 5000;";
+        pragma.ExecuteNonQuery();
         return conn;
     }
 
@@ -451,31 +454,137 @@ public sealed class DatabaseService
         return DateTimeOffset.TryParse(raw, out var dto) ? dto : null;
     }
 
-    private static TrackItem ReadTrackRow(SqliteDataReader r) => new()
+    private static TrackItem ReadTrackRow(SqliteDataReader r, bool hasInlineCoverBlob)
     {
-        Id = r.GetInt64(0),
-        FilePath = r.GetString(1),
-        FileName = r.GetString(2),
-        FileMtimeUtcTicks = r.GetInt64(3),
-        FileSize = r.GetInt64(4),
-        Title = r.GetString(5),
-        Artist = r.GetString(6),
-        Album = r.GetString(7),
-        TrackNumber = r.IsDBNull(8) ? null : r.GetInt32(8),
-        DurationSeconds = r.GetDouble(9),
-        Format = Enum.TryParse<AudioFormat>(r.GetString(10), true, out var fmt) ? fmt : AudioFormat.MP3,
-        SampleRate = r.IsDBNull(11) ? null : r.GetInt32(11),
-        BitDepth = r.IsDBNull(12) ? null : r.GetInt32(12),
-        CoverArtBytes = r.IsDBNull(13) ? null : (byte[])r[13],
-        IsLiked = r.GetInt32(14) == 1,
-        PlayCount = r.GetInt32(15),
-        LastPlayedAt = TryParseDate(r, 16),
-        Missing = r.GetInt32(17) == 1,
-        MbidRecording = r.IsDBNull(18) ? null : r.GetString(18),
-        MbidRelease = r.IsDBNull(19) ? null : r.GetString(19),
-        MbidArtist = r.IsDBNull(20) ? null : r.GetString(20),
-        NeedsEnrichment = r.GetInt32(21) == 1
-    };
+        byte[]? inlineCover = null;
+        int coverLength = 0;
+        if (hasInlineCoverBlob)
+        {
+            inlineCover = r.IsDBNull(13) ? null : (byte[])r[13];
+            coverLength = inlineCover?.Length ?? 0;
+        }
+        else if (!r.IsDBNull(13))
+        {
+            coverLength = r.GetInt32(13);
+        }
+
+        return new TrackItem
+        {
+            Id = r.GetInt64(0),
+            FilePath = r.GetString(1),
+            FileName = r.GetString(2),
+            FileMtimeUtcTicks = r.GetInt64(3),
+            FileSize = r.GetInt64(4),
+            Title = r.GetString(5),
+            Artist = r.GetString(6),
+            Album = r.GetString(7),
+            TrackNumber = r.IsDBNull(8) ? null : r.GetInt32(8),
+            DurationSeconds = r.GetDouble(9),
+            Format = Enum.TryParse<AudioFormat>(r.GetString(10), true, out var fmt) ? fmt : AudioFormat.MP3,
+            SampleRate = r.IsDBNull(11) ? null : r.GetInt32(11),
+            BitDepth = r.IsDBNull(12) ? null : r.GetInt32(12),
+            CoverArtBytes = inlineCover,
+            CoverArtByteLength = coverLength,
+            IsLiked = r.GetInt32(14) == 1,
+            PlayCount = r.GetInt32(15),
+            LastPlayedAt = TryParseDate(r, 16),
+            Missing = r.GetInt32(17) == 1,
+            MbidRecording = r.IsDBNull(18) ? null : r.GetString(18),
+            MbidRelease = r.IsDBNull(19) ? null : r.GetString(19),
+            MbidArtist = r.IsDBNull(20) ? null : r.GetString(20),
+            NeedsEnrichment = r.GetInt32(21) == 1
+        };
+    }
+
+    public byte[]? GetTrackCoverArt(long trackId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT cover_art FROM tracks WHERE id = $id LIMIT 1";
+        cmd.Parameters.AddWithValue("$id", trackId);
+        var val = cmd.ExecuteScalar();
+        return val is byte[] bytes && bytes.Length > 0 ? bytes : null;
+    }
+
+    public List<byte[]> GetPlaylistHeaderCovers(
+        NavDestinationKind dest,
+        SmartPlaylistType smartType,
+        long? playlistId,
+        string? searchQuery = null)
+    {
+        var list = new List<byte[]>(4);
+        if (dest == NavDestinationKind.Library || dest == NavDestinationKind.Statistics || dest == NavDestinationKind.Settings)
+        {
+            return list;
+        }
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+
+        if (dest == NavDestinationKind.UserPlaylist)
+        {
+            if (!playlistId.HasValue) return list;
+            var whereClause = "pt.playlist_id = $pid AND t.missing = 0 AND t.cover_art IS NOT NULL AND length(t.cover_art) > 0";
+            cmd.Parameters.AddWithValue("$pid", playlistId.Value);
+
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                whereClause += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+
+            cmd.CommandText = $@"
+                SELECT t.cover_art
+                FROM playlist_tracks pt
+                JOIN tracks t ON t.id = pt.track_id
+                WHERE {whereClause}
+                ORDER BY pt.position ASC, pt.added_at ASC
+                LIMIT 4";
+        }
+        else
+        {
+            var whereClause = smartType switch
+            {
+                SmartPlaylistType.NeverPlayed => "missing = 0 AND play_count = 0",
+                SmartPlaylistType.ForgottenTracks => "missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL",
+                SmartPlaylistType.RecentlyPlayed => "missing = 0 AND last_played_at IS NOT NULL",
+                SmartPlaylistType.LovedTracks => "missing = 0 AND is_liked = 1",
+                _ => "missing = 0"
+            };
+            whereClause += " AND cover_art IS NOT NULL AND length(cover_art) > 0";
+
+            var orderClause = smartType switch
+            {
+                SmartPlaylistType.ForgottenTracks => "last_played_at ASC, play_count ASC",
+                SmartPlaylistType.RecentlyPlayed => "last_played_at DESC",
+                SmartPlaylistType.LovedTracks => "COALESCE(last_played_at, indexed_at) DESC, title COLLATE NOCASE ASC",
+                _ => "artist COLLATE NOCASE ASC, album COLLATE NOCASE ASC, COALESCE(track_number, 9999) ASC, title COLLATE NOCASE ASC"
+            };
+
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                whereClause += " AND (title LIKE $q OR artist LIKE $q OR album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+
+            cmd.CommandText = $@"
+                SELECT cover_art
+                FROM tracks
+                WHERE {whereClause}
+                ORDER BY {orderClause}
+                LIMIT 4";
+        }
+
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            if (!r.IsDBNull(0) && r[0] is byte[] bytes && bytes.Length > 0)
+            {
+                list.Add(bytes);
+            }
+        }
+        return list;
+    }
 
     public List<TrackItem> GetTracks(
         SmartPlaylistType playlistType,
@@ -514,7 +623,7 @@ public sealed class DatabaseService
 
         cmd.CommandText = $@"
             SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
-                   track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
+                   track_number, duration_sec, format, sample_rate, bit_depth, COALESCE(length(cover_art), 0),
                    is_liked, play_count, last_played_at, missing,
                    mbid_recording, mbid_release, mbid_artist, COALESCE(needs_enrichment, 0)
             FROM tracks
@@ -526,7 +635,7 @@ public sealed class DatabaseService
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
-            list.Add(ReadTrackRow(r));
+            list.Add(ReadTrackRow(r, hasInlineCoverBlob: false));
         }
         return list;
     }
@@ -552,7 +661,7 @@ public sealed class DatabaseService
 
         cmd.CommandText = $@"
             SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
-                   t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, t.cover_art,
+                   t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, COALESCE(length(t.cover_art), 0),
                    t.is_liked, t.play_count, t.last_played_at, t.missing,
                    t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
             FROM playlist_tracks pt
@@ -564,7 +673,7 @@ public sealed class DatabaseService
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
-            list.Add(ReadTrackRow(r));
+            list.Add(ReadTrackRow(r, hasInlineCoverBlob: false));
         }
         return list;
     }
@@ -703,6 +812,7 @@ public sealed class DatabaseService
             UPDATE app_settings SET value = '' WHERE key IN ('music_directory', 'last_indexed_at');";
         cmd.ExecuteNonQuery();
         tx.Commit();
+        CoverBitmapCache.Clear();
     }
 
     public LibraryStatsSummary GetStatistics(StatsPeriod period)
@@ -804,7 +914,7 @@ public sealed class DatabaseService
                 int rank = 1;
                 while (r.Read())
                 {
-                    var item = ReadTrackRow(r);
+                    var item = ReadTrackRow(r, hasInlineCoverBlob: true);
                     item.IndexNumber = rank++;
                     summary.TopTracks.Add(item);
                 }
@@ -881,7 +991,7 @@ public sealed class DatabaseService
                 int rank = 1;
                 while (r.Read())
                 {
-                    var item = ReadTrackRow(r);
+                    var item = ReadTrackRow(r, hasInlineCoverBlob: true);
                     item.IndexNumber = rank++;
                     summary.TopTracks.Add(item);
                 }
@@ -1837,6 +1947,7 @@ public sealed class DatabaseService
             }
 
             cmd.ExecuteNonQuery();
+            CoverBitmapCache.InvalidateTrack(id);
         }
 
         tx.Commit();

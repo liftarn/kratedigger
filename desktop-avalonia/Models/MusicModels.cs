@@ -1,8 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace KrateDigger.Models;
@@ -155,13 +161,15 @@ public static class FormatHelpers
         };
     }
 
-    public static Bitmap? DecodeBitmap(byte[]? bytes)
+    public static Bitmap? DecodeBitmap(byte[]? bytes, int decodeWidth = 160)
     {
         if (bytes is null || bytes.Length == 0) return null;
         try
         {
             using var ms = new MemoryStream(bytes);
-            return new Bitmap(ms);
+            return decodeWidth > 0
+                ? Bitmap.DecodeToWidth(ms, decodeWidth)
+                : new Bitmap(ms);
         }
         catch
         {
@@ -170,10 +178,173 @@ public static class FormatHelpers
     }
 }
 
+public sealed class BatchObservableCollection<T> : ObservableCollection<T>
+{
+    private bool _suppressNotifications;
+
+    public void ReplaceAll(IEnumerable<T> items)
+    {
+        _suppressNotifications = true;
+        try
+        {
+            Items.Clear();
+            foreach (var item in items)
+            {
+                Items.Add(item);
+            }
+        }
+        finally
+        {
+            _suppressNotifications = false;
+        }
+
+        OnPropertyChanged(new PropertyChangedEventArgs("Count"));
+        OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+
+    protected override void OnCollectionChanged(NotifyCollectionChangedEventArgs e)
+    {
+        if (!_suppressNotifications)
+        {
+            base.OnCollectionChanged(e);
+        }
+    }
+
+    protected override void OnPropertyChanged(PropertyChangedEventArgs e)
+    {
+        if (!_suppressNotifications)
+        {
+            base.OnPropertyChanged(e);
+        }
+    }
+}
+
+public static class CoverBitmapCache
+{
+    private const int MaxTrackEntries = 800;
+    private const int MaxBitmapEntries = 400;
+
+    private static readonly object Sync = new();
+    private static readonly Dictionary<long, Bitmap?> TrackBitmaps = new();
+    private static readonly Queue<long> TrackFifo = new();
+    private static readonly Dictionary<(int Length, ulong Hash), Bitmap> ContentBitmaps = new();
+    private static readonly Queue<(int Length, ulong Hash)> ContentFifo = new();
+    internal static readonly SemaphoreSlim LoadGate = new(4, 4);
+
+    public static bool TryGet(long trackId, out Bitmap? bitmap)
+    {
+        lock (Sync)
+        {
+            return TrackBitmaps.TryGetValue(trackId, out bitmap);
+        }
+    }
+
+    public static Bitmap? GetOrDecode(long trackId, byte[]? bytes, int decodeWidth = 160)
+    {
+        if (bytes is null || bytes.Length == 0)
+        {
+            RecordTrack(trackId, null);
+            return null;
+        }
+
+        var key = (bytes.Length, ComputeFnv1a64(bytes));
+        lock (Sync)
+        {
+            if (ContentBitmaps.TryGetValue(key, out var existing))
+            {
+                RecordTrackLocked(trackId, existing);
+                return existing;
+            }
+        }
+
+        var decoded = FormatHelpers.DecodeBitmap(bytes, decodeWidth);
+        lock (Sync)
+        {
+            if (decoded is not null)
+            {
+                if (ContentBitmaps.TryGetValue(key, out var existing))
+                {
+                    RecordTrackLocked(trackId, existing);
+                    return existing;
+                }
+
+                ContentBitmaps[key] = decoded;
+                ContentFifo.Enqueue(key);
+                while (ContentBitmaps.Count > MaxBitmapEntries && ContentFifo.Count > 0)
+                {
+                    var oldKey = ContentFifo.Dequeue();
+                    ContentBitmaps.Remove(oldKey);
+                }
+            }
+
+            RecordTrackLocked(trackId, decoded);
+            return decoded;
+        }
+    }
+
+    public static void InvalidateTrack(long trackId)
+    {
+        lock (Sync)
+        {
+            TrackBitmaps.Remove(trackId);
+        }
+    }
+
+    public static void Clear()
+    {
+        lock (Sync)
+        {
+            TrackBitmaps.Clear();
+            TrackFifo.Clear();
+            ContentBitmaps.Clear();
+            ContentFifo.Clear();
+        }
+    }
+
+    private static void RecordTrack(long trackId, Bitmap? bmp)
+    {
+        lock (Sync)
+        {
+            RecordTrackLocked(trackId, bmp);
+        }
+    }
+
+    private static void RecordTrackLocked(long trackId, Bitmap? bmp)
+    {
+        if (trackId <= 0) return;
+        if (!TrackBitmaps.ContainsKey(trackId))
+        {
+            TrackFifo.Enqueue(trackId);
+        }
+        TrackBitmaps[trackId] = bmp;
+        while (TrackBitmaps.Count > MaxTrackEntries && TrackFifo.Count > 0)
+        {
+            var oldId = TrackFifo.Dequeue();
+            TrackBitmaps.Remove(oldId);
+        }
+    }
+
+    private static ulong ComputeFnv1a64(byte[] data)
+    {
+        const ulong offset = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        var hash = offset;
+        var step = Math.Max(1, data.Length / 256);
+        for (var i = 0; i < data.Length; i += step)
+        {
+            hash ^= data[i];
+            hash *= prime;
+        }
+        return hash;
+    }
+}
+
 public sealed partial class TrackItem : ObservableObject
 {
     private Bitmap? _coverBitmap;
     private bool _coverDecoded;
+    private int _coverLoadState;
     private IBrush? _seedBrush;
 
     public long Id { get; set; }
@@ -190,6 +361,8 @@ public sealed partial class TrackItem : ObservableObject
     public int? SampleRate { get; set; }
     public int? BitDepth { get; set; }
     public byte[]? CoverArtBytes { get; set; }
+    public int CoverArtByteLength { get; set; }
+    public Func<long, byte[]?>? CoverArtLoader { get; set; }
     public string? MbidRecording { get; set; }
     public string? MbidRelease { get; set; }
     public string? MbidArtist { get; set; }
@@ -227,11 +400,69 @@ public sealed partial class TrackItem : ObservableObject
     {
         get
         {
-            if (!_coverDecoded)
+            if (_coverDecoded)
+            {
+                return _coverBitmap;
+            }
+
+            if (CoverArtBytes is { Length: > 0 })
             {
                 _coverDecoded = true;
-                _coverBitmap = FormatHelpers.DecodeBitmap(CoverArtBytes);
+                _coverLoadState = 2;
+                _coverBitmap = CoverBitmapCache.GetOrDecode(Id, CoverArtBytes, 160);
+                CoverArtBytes = null;
+                return _coverBitmap;
             }
+
+            if (CoverArtByteLength <= 0)
+            {
+                _coverDecoded = true;
+                _coverLoadState = 2;
+                return null;
+            }
+
+            if (Id > 0 && CoverBitmapCache.TryGet(Id, out var cached))
+            {
+                _coverDecoded = true;
+                _coverLoadState = 2;
+                _coverBitmap = cached;
+                return _coverBitmap;
+            }
+
+            if (CoverArtLoader is not null && Interlocked.CompareExchange(ref _coverLoadState, 1, 0) == 0)
+            {
+                var trackId = Id;
+                var loader = CoverArtLoader;
+                _ = Task.Run(async () =>
+                {
+                    Bitmap? loaded = null;
+                    await CoverBitmapCache.LoadGate.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        var bytes = loader(trackId);
+                        loaded = CoverBitmapCache.GetOrDecode(trackId, bytes, 160);
+                    }
+                    catch
+                    {
+                        loaded = null;
+                    }
+                    finally
+                    {
+                        CoverBitmapCache.LoadGate.Release();
+                    }
+
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _coverBitmap = loaded;
+                        _coverDecoded = true;
+                        _coverLoadState = 2;
+                        OnPropertyChanged(nameof(CoverBitmap));
+                        OnPropertyChanged(nameof(HasCoverBitmap));
+                        OnPropertyChanged(nameof(NoCoverBitmap));
+                    });
+                });
+            }
+
             return _coverBitmap;
         }
     }
@@ -240,6 +471,20 @@ public sealed partial class TrackItem : ObservableObject
     public bool NoCoverBitmap => CoverBitmap is null;
 
     public IBrush FallbackBrush => _seedBrush ??= FormatHelpers.GetSeedGradientBrush($"{Artist}-{Album}");
+
+    public void RefreshCover(int byteLength, Func<long, byte[]?>? loader)
+    {
+        CoverBitmapCache.InvalidateTrack(Id);
+        CoverArtBytes = null;
+        CoverArtByteLength = byteLength;
+        CoverArtLoader = loader;
+        _coverBitmap = null;
+        _coverDecoded = false;
+        _coverLoadState = 0;
+        OnPropertyChanged(nameof(CoverBitmap));
+        OnPropertyChanged(nameof(HasCoverBitmap));
+        OnPropertyChanged(nameof(NoCoverBitmap));
+    }
 }
 
 public sealed partial class PlaylistItem : ObservableObject
@@ -316,7 +561,8 @@ public sealed class AlbumStatItem
             if (!_coverDecoded)
             {
                 _coverDecoded = true;
-                _coverBitmap = FormatHelpers.DecodeBitmap(CoverArtBytes);
+                _coverBitmap = FormatHelpers.DecodeBitmap(CoverArtBytes, 160);
+                CoverArtBytes = null;
             }
             return _coverBitmap;
         }

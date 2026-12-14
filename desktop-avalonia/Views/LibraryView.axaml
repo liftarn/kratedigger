@@ -5,10 +5,9 @@
              x:Class="KrateDigger.Views.LibraryView"
              x:DataType="vm:MainWindowViewModel">
 
-  <ScrollViewer VerticalScrollBarVisibility="Auto">
-    <StackPanel>
-      <!-- Atmospheric Hero Header -->
-      <Border Background="{DynamicResource HeroGradientBrush}" Padding="32,28,32,24">
+  <Grid RowDefinitions="Auto,Auto,*">
+    <!-- Atmospheric Hero Header -->
+    <Border Grid.Row="0" Background="{DynamicResource HeroGradientBrush}" Padding="32,28,32,24">
         <StackPanel Spacing="18">
           <Grid ColumnDefinitions="Auto,*">
             <!-- Header Artwork Tile (Crate icon on Library/Empty, or 1/2/3/4 cover collage on Playlists) -->
@@ -135,10 +134,11 @@
         </StackPanel>
       </Border>
 
-      <!-- Search Toolbar -->
-      <Border BorderThickness="0,1"
-              BorderBrush="{DynamicResource HairlineBrush}"
-              Padding="32,12">
+    <!-- Search Toolbar -->
+    <Border Grid.Row="1"
+            BorderThickness="0,1"
+            BorderBrush="{DynamicResource HairlineBrush}"
+            Padding="32,12">
         <Grid ColumnDefinitions="340,*">
           <Border Grid.Column="0"
                   Background="{DynamicResource InputBgBrush}"
@@ -164,8 +164,13 @@
         </Grid>
       </Border>
 
-      <!-- Empty State: No Directory Indexed -->
-      <Border IsVisible="{Binding ShowEmptyNoFolder}"
+    <!-- Empty States -->
+    <ScrollViewer Grid.Row="2"
+                  IsVisible="{Binding !HasTracks}"
+                  VerticalScrollBarVisibility="Auto">
+      <StackPanel>
+        <!-- Empty State: No Directory Indexed -->
+        <Border IsVisible="{Binding ShowEmptyNoFolder}"
               MaxWidth="480"
               HorizontalAlignment="Center"
               Margin="32,48"
@@ -234,13 +239,19 @@
                      TextAlignment="Center" />
         </StackPanel>
       </Border>
+      </StackPanel>
+    </ScrollViewer>
 
-      <!-- Track Table -->
-      <StackPanel IsVisible="{Binding HasTracks}" Margin="28,4,28,32">
-        <!-- Column Headers -->
-        <Border BorderThickness="0,0,0,1"
-                BorderBrush="{DynamicResource HairlineBrush}"
-                Padding="10,12,10,10">
+    <!-- Track Table -->
+    <Grid Grid.Row="2"
+          RowDefinitions="Auto,*"
+          IsVisible="{Binding HasTracks}"
+          Margin="28,4,28,16">
+      <!-- Column Headers -->
+      <Border Grid.Row="0"
+              BorderThickness="0,0,0,1"
+              BorderBrush="{DynamicResource HairlineBrush}"
+              Padding="10,12,10,10">
           <Grid ColumnDefinitions="42,*,180,180,62,64,104,36,64,36">
             <TextBlock Grid.Column="0" Text="#" FontSize="11" FontWeight="SemiBold"
                        Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -272,11 +283,13 @@
           </Grid>
         </Border>
 
-        <!-- Track Rows -->
-        <ListBox Classes="krate-list"
-                 ItemsSource="{Binding Tracks}"
-                 SelectedItem="{Binding SelectedTrack}"
-                 DoubleTapped="OnTrackDoubleTapped">
+      <!-- Track Rows -->
+      <ListBox Grid.Row="1"
+               Classes="krate-list"
+               ItemsSource="{Binding Tracks}"
+               SelectedItem="{Binding SelectedTrack}"
+               DoubleTapped="OnTrackDoubleTapped"
+               ScrollViewer.VerticalScrollBarVisibility="Auto">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="models:TrackItem">
               <Border BorderThickness="0,0,0,1"
@@ -440,7 +453,6 @@
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
-      </StackPanel>
-    </StackPanel>
-  </ScrollViewer>
+    </Grid>
+  </Grid>
 </UserControl>
