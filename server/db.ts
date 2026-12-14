@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   AppSettings,
   AudioFormat,
+  ClementineImportResult,
   LibraryStatsSummary,
   PlayEventRecord,
   PlaylistRecord,
@@ -131,6 +132,21 @@ db.exec(`
   );
 `);
 
+function ensureColumn(table: string, column: string, definition: string): void {
+  const existing = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+  const hasCol = existing.some((c) => String(c.name ?? '').toLowerCase() === column.toLowerCase());
+  if (!hasCol) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('tracks', 'mbid_recording', 'TEXT');
+ensureColumn('tracks', 'mbid_release', 'TEXT');
+ensureColumn('tracks', 'mbid_artist', 'TEXT');
+ensureColumn('scrobble_queue', 'mbid_recording', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('scrobble_queue', 'mbid_release', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('scrobble_queue', 'mbid_artist', "TEXT NOT NULL DEFAULT ''");
+
 // Seed default settings and scrobble provider rows (no built-in audio tracks)
 const seedSettingStmt = db.prepare(
   'INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)'
@@ -185,6 +201,9 @@ function mapTrackRow(row: Record<string, unknown>): TrackRecord {
     is_liked: Boolean(row.is_liked),
     play_count: Number(row.play_count),
     last_played_at: row.last_played_at ? String(row.last_played_at) : null,
+    mbid_recording: row.mbid_recording ? String(row.mbid_recording) : null,
+    mbid_release: row.mbid_release ? String(row.mbid_release) : null,
+    mbid_artist: row.mbid_artist ? String(row.mbid_artist) : null,
     indexed_at: String(row.indexed_at),
     updated_at: String(row.updated_at),
     missing: Boolean(row.missing),
@@ -272,9 +291,9 @@ export function syncLibraryTracks(input: {
     INSERT INTO tracks (
       relative_path, file_name, file_mtime, file_size, title, artist, album,
       track_number, year, genre, duration_sec, format, sample_rate, bit_depth,
-      bitrate, cover_data_url, is_liked, play_count, last_played_at,
-      indexed_at, updated_at, missing
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, 0)
+      bitrate, cover_data_url, mbid_recording, mbid_release, mbid_artist,
+      is_liked, play_count, last_played_at, indexed_at, updated_at, missing
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, 0)
   `);
   const updateStmt = db.prepare(`
     UPDATE tracks SET
@@ -293,6 +312,9 @@ export function syncLibraryTracks(input: {
       bit_depth = ?,
       bitrate = ?,
       cover_data_url = COALESCE(?, cover_data_url),
+      mbid_recording = ?,
+      mbid_release = ?,
+      mbid_artist = ?,
       updated_at = ?,
       missing = 0
     WHERE id = ?
@@ -312,6 +334,9 @@ export function syncLibraryTracks(input: {
       const artist = String(item.artist || 'Unknown Artist').slice(0, 300);
       const album = String(item.album || 'Unknown Album').slice(0, 300);
       const durationSec = Number.isFinite(item.duration_sec) ? Math.max(0, item.duration_sec) : 0;
+      const mbidRecording = item.mbid_recording ? String(item.mbid_recording).trim().slice(0, 64) : null;
+      const mbidRelease = item.mbid_release ? String(item.mbid_release).trim().slice(0, 64) : null;
+      const mbidArtist = item.mbid_artist ? String(item.mbid_artist).trim().slice(0, 260) : null;
 
       if (!existing) {
         insertStmt.run(
@@ -331,6 +356,9 @@ export function syncLibraryTracks(input: {
           item.bit_depth ?? null,
           item.bitrate ?? null,
           cleanCover,
+          mbidRecording,
+          mbidRelease,
+          mbidArtist,
           now,
           now
         );
@@ -358,6 +386,9 @@ export function syncLibraryTracks(input: {
             item.bit_depth ?? null,
             item.bitrate ?? null,
             cleanCover,
+            mbidRecording,
+            mbidRelease,
+            mbidArtist,
             now,
             existing.id
           );
@@ -855,20 +886,29 @@ export function getScrobbleProvidersInternal(): ScrobbleProviderInternal[] {
 }
 
 export function getScrobbleProvidersView(): ScrobbleProviderView[] {
-  return getScrobbleProvidersInternal().map((p) => ({
-    id: p.id,
-    display_name: p.display_name,
-    enabled: p.enabled,
-    username: p.username,
-    api_key: p.api_key,
-    has_api_secret: Boolean(p.api_secret),
-    api_secret_masked: maskSecret(p.api_secret),
-    has_session_key: Boolean(p.session_key),
-    session_key_masked: maskSecret(p.session_key),
-    has_user_token: Boolean(p.user_token),
-    user_token_masked: maskSecret(p.user_token),
-    last_sync_at: p.last_sync_at,
-  }));
+  const hasEnvLastFm = Boolean(
+    process.env.LASTFM_API_KEY?.trim() && process.env.LASTFM_API_SECRET?.trim()
+  );
+  return getScrobbleProvidersInternal().map((p) => {
+    const hasBuiltIn = p.id === 'librefm' || (p.id === 'lastfm' && hasEnvLastFm);
+    const hasSavedPair = Boolean(p.api_key && p.api_secret);
+    return {
+      id: p.id,
+      display_name: p.display_name,
+      enabled: p.enabled,
+      username: p.username,
+      api_key: p.api_key,
+      has_api_secret: Boolean(p.api_secret),
+      api_secret_masked: maskSecret(p.api_secret),
+      has_app_credentials: hasBuiltIn || hasSavedPair,
+      has_built_in_credentials: hasBuiltIn,
+      has_session_key: Boolean(p.session_key),
+      session_key_masked: maskSecret(p.session_key),
+      has_user_token: Boolean(p.user_token),
+      user_token_masked: maskSecret(p.user_token),
+      last_sync_at: p.last_sync_at,
+    };
+  });
 }
 
 export function updateScrobbleProvider(
@@ -880,6 +920,8 @@ export function updateScrobbleProvider(
     api_secret?: string;
     session_key?: string;
     user_token?: string;
+    clear_session?: boolean;
+    clear_token?: boolean;
   }
 ): ScrobbleProviderView | null {
   const existing = getScrobbleProvidersInternal().find((p) => p.id === id);
@@ -892,12 +934,14 @@ export function updateScrobbleProvider(
     typeof patch.api_secret === 'string' && patch.api_secret.trim() !== ''
       ? patch.api_secret.trim().slice(0, 200)
       : existing.api_secret;
-  const nextSessionKey =
-    typeof patch.session_key === 'string' && patch.session_key.trim() !== ''
+  const nextSessionKey = patch.clear_session
+    ? ''
+    : typeof patch.session_key === 'string' && patch.session_key.trim() !== ''
       ? patch.session_key.trim().slice(0, 200)
       : existing.session_key;
-  const nextUserToken =
-    typeof patch.user_token === 'string' && patch.user_token.trim() !== ''
+  const nextUserToken = patch.clear_token
+    ? ''
+    : typeof patch.user_token === 'string' && patch.user_token.trim() !== ''
       ? patch.user_token.trim().slice(0, 200)
       : existing.user_token;
 
@@ -925,12 +969,16 @@ export function enqueueScrobble(input: {
   album: string;
   duration_sec: number;
   listened_at: number;
+  mbid_recording?: string | null;
+  mbid_release?: string | null;
+  mbid_artist?: string | null;
 }): number {
   const res = db
     .prepare(`
       INSERT INTO scrobble_queue (
-        provider, track_id, artist, title, album, duration_sec, listened_at, status, attempts, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)
+        provider, track_id, artist, title, album, duration_sec, listened_at,
+        mbid_recording, mbid_release, mbid_artist, status, attempts, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)
     `)
     .run(
       input.provider,
@@ -940,6 +988,9 @@ export function enqueueScrobble(input: {
       input.album,
       Math.round(input.duration_sec),
       Math.round(input.listened_at),
+      input.mbid_recording ?? '',
+      input.mbid_release ?? '',
+      input.mbid_artist ?? '',
       new Date().toISOString()
     );
   return Number(res.lastInsertRowid);
@@ -971,6 +1022,9 @@ export function getScrobbleQueue(limit = 50): ScrobbleQueueRecord[] {
     album: String(r.album ?? ''),
     duration_sec: Number(r.duration_sec ?? 0),
     listened_at: Number(r.listened_at),
+    mbid_recording: r.mbid_recording ? String(r.mbid_recording) : null,
+    mbid_release: r.mbid_release ? String(r.mbid_release) : null,
+    mbid_artist: r.mbid_artist ? String(r.mbid_artist) : null,
     status: String(r.status) as 'pending' | 'sent' | 'failed',
     error_message: r.error_message ? String(r.error_message) : null,
     attempts: Number(r.attempts ?? 0),
@@ -993,6 +1047,9 @@ export function getRetryableScrobbles(): ScrobbleQueueRecord[] {
     album: String(r.album ?? ''),
     duration_sec: Number(r.duration_sec ?? 0),
     listened_at: Number(r.listened_at),
+    mbid_recording: r.mbid_recording ? String(r.mbid_recording) : null,
+    mbid_release: r.mbid_release ? String(r.mbid_release) : null,
+    mbid_artist: r.mbid_artist ? String(r.mbid_artist) : null,
     status: String(r.status) as 'pending' | 'sent' | 'failed',
     error_message: r.error_message ? String(r.error_message) : null,
     attempts: Number(r.attempts ?? 0),
@@ -1000,3 +1057,301 @@ export function getRetryableScrobbles(): ScrobbleQueueRecord[] {
     sent_at: r.sent_at ? String(r.sent_at) : null,
   }));
 }
+
+function normalizeClemPath(raw: unknown, dirPath?: string | null): string {
+  let text = '';
+  if (raw instanceof Uint8Array) {
+    text = Buffer.from(raw).toString('utf8');
+  } else if (raw !== null && raw !== undefined) {
+    text = String(raw);
+  }
+  text = text.trim();
+  if (!text) return '';
+
+  if (text.toLowerCase().startsWith('file://')) {
+    text = text.slice(7);
+    if (text.startsWith('localhost/')) {
+      text = text.slice('localhost'.length);
+    }
+    if (/^\/[A-Za-z]:\//.test(text)) {
+      text = text.slice(1);
+    }
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      // Keep raw string if percent-encoding is malformed
+    }
+  } else if (dirPath && !text.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(text)) {
+    const cleanDir = dirPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    text = `${cleanDir}/${text}`;
+  }
+
+  return text.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase();
+}
+
+function normalizeMetaText(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw).trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function importClementineDatabase(clementineDbPath: string): ClementineImportResult {
+  const clemDb = new DatabaseSync(clementineDbPath, { readOnly: true });
+  try {
+    const songsTable = clemDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'songs' LIMIT 1")
+      .get() as { name?: string } | undefined;
+    if (!songsTable?.name) {
+      throw new Error("Selected SQLite file does not contain a Clementine 'songs' table.");
+    }
+
+    const colRows = clemDb.prepare('PRAGMA table_info(songs)').all() as Array<{ name?: string }>;
+    const cols = new Set(colRows.map((c) => String(c.name ?? '').toLowerCase()));
+    if (!cols.has('playcount')) {
+      throw new Error("Selected database is missing the 'playcount' column in 'songs'.");
+    }
+
+    const hasDirectoriesTable = Boolean(
+      (
+        clemDb
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'directories' LIMIT 1")
+          .get() as { name?: string } | undefined
+      )?.name
+    );
+
+    let dirCol: string | null = null;
+    if (hasDirectoriesTable) {
+      if (cols.has('directory_id')) dirCol = 'directory_id';
+      else if (cols.has('directory')) dirCol = 'directory';
+    }
+
+    const pathExpr = cols.has('filename')
+      ? 's.filename AS clem_path'
+      : cols.has('url')
+        ? 's.url AS clem_path'
+        : "'' AS clem_path";
+    const titleExpr = cols.has('title') ? 's.title AS title' : "'' AS title";
+    const artistExpr = cols.has('artist') ? 's.artist AS artist' : "'' AS artist";
+    const albumExpr = cols.has('album') ? 's.album AS album' : "'' AS album";
+    const sizeExpr = cols.has('filesize') ? 'COALESCE(s.filesize, 0) AS filesize' : '0 AS filesize';
+    const lastPlayedExpr = cols.has('lastplayed')
+      ? 'COALESCE(s.lastplayed, -1) AS lastplayed'
+      : '-1 AS lastplayed';
+    const dirExpr = dirCol ? 'd.path AS dir_path' : 'NULL AS dir_path';
+    const dirJoin = dirCol ? `LEFT JOIN directories d ON d.id = s.${dirCol}` : '';
+
+    const clemRows = clemDb
+      .prepare(
+        `
+        SELECT
+          ${pathExpr},
+          ${dirExpr},
+          ${titleExpr},
+          ${artistExpr},
+          ${albumExpr},
+          ${sizeExpr},
+          COALESCE(s.playcount, 0) AS playcount,
+          ${lastPlayedExpr}
+        FROM songs s
+        ${dirJoin}
+        WHERE COALESCE(s.playcount, 0) > 0 OR COALESCE(s.lastplayed, 0) > 0
+      `
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    interface LocalTrackRow {
+      id: number;
+      relNorm: string;
+      fileNameNorm: string;
+      fileSize: number;
+      titleNorm: string;
+      artistNorm: string;
+      albumNorm: string;
+      playCount: number;
+      lastPlayedAt: string | null;
+      lastPlayedMs: number;
+    }
+
+    const localRowsRaw = db
+      .prepare(
+        'SELECT id, relative_path, file_name, file_size, title, artist, album, play_count, last_played_at FROM tracks'
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const localById = new Map<number, LocalTrackRow>();
+    const byRelPath = new Map<string, LocalTrackRow>();
+    const byFileName = new Map<string, LocalTrackRow[]>();
+    const byFileNameSize = new Map<string, LocalTrackRow[]>();
+    const byArtistAlbumTitle = new Map<string, LocalTrackRow[]>();
+    const byArtistTitle = new Map<string, LocalTrackRow[]>();
+
+    const pushToBucket = (map: Map<string, LocalTrackRow[]>, key: string, item: LocalTrackRow) => {
+      if (!key) return;
+      const list = map.get(key);
+      if (list) list.push(item);
+      else map.set(key, [item]);
+    };
+
+    for (const r of localRowsRaw) {
+      const id = Number(r.id);
+      const relNorm = String(r.relative_path ?? '')
+        .replace(/\\/g, '/')
+        .replace(/\/+/g, '/')
+        .toLowerCase();
+      const fileNameNorm = String(r.file_name ?? '').trim().toLowerCase();
+      const fileSize = Number(r.file_size ?? 0);
+      const titleNorm = normalizeMetaText(r.title);
+      const artistNorm = normalizeMetaText(r.artist);
+      const albumNorm = normalizeMetaText(r.album);
+      const lastPlayedAt = r.last_played_at ? String(r.last_played_at) : null;
+      const parsedMs = lastPlayedAt ? Date.parse(lastPlayedAt) : 0;
+      const row: LocalTrackRow = {
+        id,
+        relNorm,
+        fileNameNorm,
+        fileSize,
+        titleNorm,
+        artistNorm,
+        albumNorm,
+        playCount: Number(r.play_count ?? 0),
+        lastPlayedAt,
+        lastPlayedMs: Number.isFinite(parsedMs) ? parsedMs : 0,
+      };
+      localById.set(id, row);
+      if (relNorm) byRelPath.set(relNorm, row);
+      pushToBucket(byFileName, fileNameNorm, row);
+      if (fileNameNorm && fileSize > 0) {
+        pushToBucket(byFileNameSize, `${fileNameNorm}|${fileSize}`, row);
+      }
+      if (artistNorm && titleNorm) {
+        pushToBucket(byArtistAlbumTitle, `${artistNorm}|${albumNorm}|${titleNorm}`, row);
+        pushToBucket(byArtistTitle, `${artistNorm}|${titleNorm}`, row);
+      }
+    }
+
+    const mergedTargets = new Map<number, { playCount: number; lastPlayedMs: number }>();
+
+    for (const cr of clemRows) {
+      const clemPlayCount = Math.max(0, Math.floor(Number(cr.playcount ?? 0)));
+      const clemLastUnix = Number(cr.lastplayed ?? -1);
+      const clemLastMs =
+        Number.isFinite(clemLastUnix) && clemLastUnix > 0 ? Math.round(clemLastUnix * 1000) : 0;
+
+      if (clemPlayCount === 0 && clemLastMs === 0) continue;
+
+      const dirPath = cr.dir_path ? String(cr.dir_path) : null;
+      const clemPathNorm = normalizeClemPath(cr.clem_path, dirPath);
+      const clemFileName = clemPathNorm ? path.posix.basename(clemPathNorm) : '';
+      const clemSize = Number(cr.filesize ?? 0);
+      const clemArtist = normalizeMetaText(cr.artist);
+      const clemAlbum = normalizeMetaText(cr.album);
+      const clemTitle = normalizeMetaText(cr.title);
+
+      let matched: LocalTrackRow | undefined;
+
+      // 1. Exact or relative-path suffix match against filename candidates
+      if (clemPathNorm) {
+        matched = byRelPath.get(clemPathNorm);
+        if (!matched && clemFileName) {
+          const candidates = byFileName.get(clemFileName) ?? [];
+          matched = candidates.find(
+            (t) =>
+              t.relNorm === clemPathNorm ||
+              (t.relNorm.length > 0 && clemPathNorm.endsWith(`/${t.relNorm}`))
+          );
+        }
+      }
+
+      // 2. Unique filename + file size match
+      if (!matched && clemFileName && clemSize > 0) {
+        const sizeCandidates = byFileNameSize.get(`${clemFileName}|${clemSize}`) ?? [];
+        if (sizeCandidates.length === 1) {
+          matched = sizeCandidates[0];
+        }
+      }
+
+      // 3. Unique Artist + Album + Title match
+      if (!matched && clemArtist && clemTitle) {
+        const metaCandidates =
+          byArtistAlbumTitle.get(`${clemArtist}|${clemAlbum}|${clemTitle}`) ?? [];
+        if (metaCandidates.length === 1) {
+          matched = metaCandidates[0];
+        }
+      }
+
+      // 4. Unique Artist + Title match
+      if (!matched && clemArtist && clemTitle) {
+        const atCandidates = byArtistTitle.get(`${clemArtist}|${clemTitle}`) ?? [];
+        if (atCandidates.length === 1) {
+          matched = atCandidates[0];
+        }
+      }
+
+      // 5. Unique filename when metadata/artist or title also agrees
+      if (!matched && clemFileName) {
+        const fnCandidates = byFileName.get(clemFileName) ?? [];
+        if (
+          fnCandidates.length === 1 &&
+          ((clemTitle && fnCandidates[0].titleNorm === clemTitle) ||
+            (clemArtist && fnCandidates[0].artistNorm === clemArtist))
+        ) {
+          matched = fnCandidates[0];
+        }
+      }
+
+      if (!matched) continue;
+
+      const prev = mergedTargets.get(matched.id);
+      if (prev) {
+        prev.playCount = Math.max(prev.playCount, clemPlayCount);
+        prev.lastPlayedMs = Math.max(prev.lastPlayedMs, clemLastMs);
+      } else {
+        mergedTargets.set(matched.id, {
+          playCount: clemPlayCount,
+          lastPlayedMs: clemLastMs,
+        });
+      }
+    }
+
+    let updatedTracks = 0;
+    let unchangedTracks = 0;
+    const nowIso = new Date().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const updateStmt = db.prepare(
+        'UPDATE tracks SET play_count = ?, last_played_at = ?, updated_at = ? WHERE id = ?'
+      );
+      for (const [trackId, target] of mergedTargets.entries()) {
+        const current = localById.get(trackId);
+        if (!current) continue;
+
+        const nextPlayCount = Math.max(current.playCount, target.playCount);
+        const nextLastIso =
+          target.lastPlayedMs > current.lastPlayedMs
+            ? new Date(target.lastPlayedMs).toISOString()
+            : current.lastPlayedAt;
+
+        if (nextPlayCount !== current.playCount || nextLastIso !== current.lastPlayedAt) {
+          updateStmt.run(nextPlayCount, nextLastIso, nowIso, trackId);
+          updatedTracks++;
+        } else {
+          unchangedTracks++;
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      clementineTracksWithPlays: clemRows.length,
+      matchedTracks: mergedTargets.size,
+      updatedTracks,
+      unchangedTracks,
+    };
+  } finally {
+    clemDb.close();
+  }
+}
+

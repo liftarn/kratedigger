@@ -41,3 +41,13 @@ The workflow at `.github/workflows/build-desktop.yml` builds both **self-contain
 git tag v1.0.0
 git push origin v1.0.0
 ```
+
+### One-Click Last.fm Sign-In (Optional)
+
+Libre.fm connects in one click with no API key setup. To also make Last.fm one-click for all users of your desktop builds (without showing the one-time API key prompt), register a free app key at `https://www.last.fm/api/account/create` and add `LASTFM_API_KEY` and `LASTFM_API_SECRET` under **Settings → Secrets and variables → Actions** in your GitHub repository (or set them in your local environment before `dotnet publish`).
+
+### Windows SmartScreen & Code Signing (Optional)
+
+Unsigned Windows installers trigger Microsoft Defender SmartScreen ("Unknown publisher"). To sign `KrateDigger.exe`, the uninstaller, and both setup installers automatically in CI, add `WINDOWS_CERT_PFX_BASE64` (base64-encoded `.pfx` code-signing certificate) and `WINDOWS_CERT_PASSWORD` to GitHub Actions Secrets.
+
+

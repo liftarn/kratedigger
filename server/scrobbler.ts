@@ -12,8 +12,52 @@ import {
 
 const LASTFM_ENDPOINT = 'https://ws.audioscrobbler.com/2.0/';
 const LIBREFM_ENDPOINT = 'https://libre.fm/2.0/';
+const LASTFM_AUTH_PAGE = 'https://www.last.fm/api/auth/';
+const LIBREFM_AUTH_PAGE = 'https://libre.fm/api/auth/';
 const LISTENBRAINZ_SUBMIT_URL = 'https://api.listenbrainz.org/1/submit-listens';
 const LISTENBRAINZ_VALIDATE_URL = 'https://api.listenbrainz.org/1/validate-token';
+
+function resolveAudioScrobblerAppCredentials(
+  providerId: 'lastfm' | 'librefm',
+  provider: ScrobbleProviderInternal,
+  apiKeyInput?: string,
+  apiSecretInput?: string
+): { apiKey: string; apiSecret: string } {
+  let apiKey = (apiKeyInput ?? '').trim() || provider.api_key.trim();
+  let apiSecret = (apiSecretInput ?? '').trim() || provider.api_secret.trim();
+
+  if (providerId === 'librefm') {
+    const envKey = process.env.LIBREFM_API_KEY?.trim() || '';
+    const envSec = process.env.LIBREFM_API_SECRET?.trim() || '';
+    let changed = false;
+    if (!apiKey) {
+      apiKey = envKey || crypto.randomBytes(16).toString('hex');
+      changed = true;
+    }
+    if (!apiSecret) {
+      apiSecret = envSec || crypto.randomBytes(16).toString('hex');
+      changed = true;
+    }
+    if (changed || (apiKeyInput && apiKeyInput.trim()) || (apiSecretInput && apiSecretInput.trim())) {
+      updateScrobbleProvider('librefm', {
+        api_key: apiKey,
+        api_secret: apiSecret,
+      });
+    }
+    return { apiKey, apiSecret };
+  }
+
+  if (!apiKey) apiKey = process.env.LASTFM_API_KEY?.trim() || '';
+  if (!apiSecret) apiSecret = process.env.LASTFM_API_SECRET?.trim() || '';
+
+  if ((apiKeyInput && apiKeyInput.trim()) || (apiSecretInput && apiSecretInput.trim())) {
+    updateScrobbleProvider('lastfm', {
+      api_key: apiKey,
+      api_secret: apiSecret,
+    });
+  }
+  return { apiKey, apiSecret };
+}
 
 function signAudioScrobblerParams(
   params: Record<string, string>,
@@ -81,6 +125,114 @@ async function postAudioScrobblerForm(
   }
 }
 
+export async function startAudioScrobblerBrowserAuth(
+  providerId: 'lastfm' | 'librefm',
+  apiKeyInput?: string,
+  apiSecretInput?: string
+): Promise<{ ok: boolean; token?: string; authUrl?: string; error?: string }> {
+  const provider = getScrobbleProvidersInternal().find((p) => p.id === providerId);
+  if (!provider) return { ok: false, error: 'Provider not found' };
+
+  const { apiKey, apiSecret } = resolveAudioScrobblerAppCredentials(
+    providerId,
+    provider,
+    apiKeyInput,
+    apiSecretInput
+  );
+
+  if (!apiKey || !apiSecret) {
+    return {
+      ok: false,
+      error: `Enter your ${provider.display_name} API Key and Shared Secret first.`,
+    };
+  }
+
+  const res = await postAudioScrobblerForm(
+    providerId,
+    {
+      method: 'auth.getToken',
+      api_key: apiKey,
+    },
+    apiSecret
+  );
+
+  const token = typeof res.data?.token === 'string' ? res.data.token : '';
+  if (!res.ok || !token) {
+    return { ok: false, error: res.error || 'Unable to start browser authorization.' };
+  }
+
+  const authBase = providerId === 'librefm' ? LIBREFM_AUTH_PAGE : LASTFM_AUTH_PAGE;
+  const authUrl = `${authBase}?api_key=${encodeURIComponent(apiKey)}&token=${encodeURIComponent(token)}`;
+  return { ok: true, token, authUrl };
+}
+
+export async function pollAudioScrobblerBrowserAuth(
+  providerId: 'lastfm' | 'librefm',
+  token: string
+): Promise<{
+  status: 'pending' | 'connected' | 'failed';
+  username?: string;
+  message: string;
+}> {
+  const cleanToken = token.trim();
+  if (!cleanToken) {
+    return { status: 'failed', message: 'Missing authorization token.' };
+  }
+
+  const provider = getScrobbleProvidersInternal().find((p) => p.id === providerId);
+  if (!provider) return { status: 'failed', message: 'Provider not found' };
+
+  const { apiKey, apiSecret } = resolveAudioScrobblerAppCredentials(providerId, provider);
+  if (!apiKey || !apiSecret) {
+    return { status: 'failed', message: 'API Key and Shared Secret are missing.' };
+  }
+
+  const res = await postAudioScrobblerForm(
+    providerId,
+    {
+      method: 'auth.getSession',
+      api_key: apiKey,
+      token: cleanToken,
+    },
+    apiSecret
+  );
+
+  if (res.ok && res.data?.session) {
+    const session = res.data.session as { key?: string; name?: string };
+    if (session.key) {
+      const username = session.name || provider.username;
+      updateScrobbleProvider(providerId, {
+        enabled: true,
+        username,
+        api_key: apiKey,
+        api_secret: apiSecret,
+        session_key: session.key,
+      });
+      markProviderSynced(providerId);
+      return {
+        status: 'connected',
+        username,
+        message: `Connected to ${provider.display_name}${username ? ` as ${username}` : ''}.`,
+      };
+    }
+  }
+
+  const errCode = typeof res.data?.error === 'number' ? res.data.error : 0;
+  const errMsg = (res.error || '').toLowerCase();
+  if (
+    errCode === 14 ||
+    errMsg.includes('not been authorized') ||
+    errMsg.includes('unauthorized token')
+  ) {
+    return { status: 'pending', message: 'Waiting for browser approval...' };
+  }
+
+  return {
+    status: 'failed',
+    message: res.error || 'Authorization did not succeed.',
+  };
+}
+
 export async function authenticateAudioScrobblerMobile(
   providerId: 'lastfm' | 'librefm',
   username: string,
@@ -91,8 +243,12 @@ export async function authenticateAudioScrobblerMobile(
   const provider = getScrobbleProvidersInternal().find((p) => p.id === providerId);
   if (!provider) return { ok: false, error: 'Provider not found' };
 
-  const apiKey = (apiKeyInput || provider.api_key).trim();
-  const apiSecret = (apiSecretInput || provider.api_secret).trim();
+  const { apiKey, apiSecret } = resolveAudioScrobblerAppCredentials(
+    providerId,
+    provider,
+    apiKeyInput,
+    apiSecretInput
+  );
 
   if (!apiKey || !apiSecret) {
     return { ok: false, error: 'API Key and API Secret are required before signing in.' };
@@ -175,17 +331,22 @@ export async function testScrobbleProviderConnection(
     }
   }
 
-  if (!provider.api_key || !provider.session_key) {
+  const { apiKey } = resolveAudioScrobblerAppCredentials(
+    providerId as 'lastfm' | 'librefm',
+    provider
+  );
+
+  if (!apiKey || !provider.session_key) {
     return {
       ok: false,
-      message: `Configure API Key, API Secret, and Session Key (or sign in) for ${provider.display_name} first.`,
+      message: `Not connected — click Connect with ${provider.display_name} first.`,
     };
   }
 
   const endpoint = getAudioScrobblerEndpoint(providerId);
   const url = new URL(endpoint);
   url.searchParams.set('method', 'user.getInfo');
-  url.searchParams.set('api_key', provider.api_key);
+  url.searchParams.set('api_key', apiKey);
   if (provider.username) {
     url.searchParams.set('user', provider.username);
   }
@@ -220,14 +381,37 @@ export async function testScrobbleProviderConnection(
   }
 }
 
+const UUID_EXACT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function cleanSingleMbid(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim().toLowerCase();
+  return UUID_EXACT_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function cleanArtistMbids(value?: string | null): string[] | undefined {
+  if (!value) return undefined;
+  const list = value
+    .split(/[,;/\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => UUID_EXACT_RE.test(s));
+  return list.length > 0 ? Array.from(new Set(list)) : undefined;
+}
+
 export async function sendNowPlayingToEnabledProviders(track: {
   artist: string;
   title: string;
   album: string;
   duration_sec: number;
+  mbid_recording?: string | null;
+  mbid_release?: string | null;
+  mbid_artist?: string | null;
 }): Promise<Array<{ provider: ScrobbleProviderId; ok: boolean; error?: string }>> {
   const providers = getScrobbleProvidersInternal().filter((p) => p.enabled);
   const results: Array<{ provider: ScrobbleProviderId; ok: boolean; error?: string }> = [];
+  const recMbid = cleanSingleMbid(track.mbid_recording);
+  const relMbid = cleanSingleMbid(track.mbid_release);
+  const artMbids = cleanArtistMbids(track.mbid_artist);
 
   for (const p of providers) {
     if (p.id === 'listenbrainz') {
@@ -250,6 +434,9 @@ export async function sendNowPlayingToEnabledProviders(track: {
                   release_name: track.album || undefined,
                   additional_info: {
                     duration_ms: Math.round(track.duration_sec * 1000),
+                    recording_mbid: recMbid,
+                    release_mbid: relMbid,
+                    artist_mbids: artMbids,
                     media_player: 'Kratedigger',
                     submission_client: 'Kratedigger',
                   },
@@ -275,18 +462,23 @@ export async function sendNowPlayingToEnabledProviders(track: {
       continue;
     }
 
-    if (!p.api_key || !p.api_secret || !p.session_key) continue;
+    const { apiKey, apiSecret } = resolveAudioScrobblerAppCredentials(
+      p.id as 'lastfm' | 'librefm',
+      p
+    );
+    if (!apiKey || !apiSecret || !p.session_key) continue;
     const params: Record<string, string> = {
       method: 'track.updateNowPlaying',
       artist: track.artist,
       track: track.title,
-      api_key: p.api_key,
+      api_key: apiKey,
       sk: p.session_key,
     };
     if (track.album) params.album = track.album;
     if (track.duration_sec > 0) params.duration = String(Math.round(track.duration_sec));
+    if (recMbid) params.mbid = recMbid;
 
-    const res = await postAudioScrobblerForm(p.id, params, p.api_secret);
+    const res = await postAudioScrobblerForm(p.id, params, apiSecret);
     results.push({ provider: p.id, ok: res.ok, error: res.error });
   }
 
@@ -301,8 +493,15 @@ async function dispatchSingleScrobble(
     album: string;
     duration_sec: number;
     listened_at: number;
+    mbid_recording?: string | null;
+    mbid_release?: string | null;
+    mbid_artist?: string | null;
   }
 ): Promise<{ ok: boolean; error?: string }> {
+  const recMbid = cleanSingleMbid(item.mbid_recording);
+  const relMbid = cleanSingleMbid(item.mbid_release);
+  const artMbids = cleanArtistMbids(item.mbid_artist);
+
   if (p.id === 'listenbrainz') {
     if (!p.user_token) {
       return { ok: false, error: 'Missing ListenBrainz user token' };
@@ -327,6 +526,9 @@ async function dispatchSingleScrobble(
                 additional_info: {
                   duration_ms:
                     item.duration_sec > 0 ? Math.round(item.duration_sec * 1000) : undefined,
+                  recording_mbid: recMbid,
+                  release_mbid: relMbid,
+                  artist_mbids: artMbids,
                   media_player: 'Kratedigger',
                   submission_client: 'Kratedigger',
                 },
@@ -347,7 +549,12 @@ async function dispatchSingleScrobble(
     }
   }
 
-  if (!p.api_key || !p.api_secret || !p.session_key) {
+  const { apiKey, apiSecret } = resolveAudioScrobblerAppCredentials(
+    p.id as 'lastfm' | 'librefm',
+    p
+  );
+
+  if (!apiKey || !apiSecret || !p.session_key) {
     return { ok: false, error: `Missing credentials or session key for ${p.display_name}` };
   }
 
@@ -356,13 +563,14 @@ async function dispatchSingleScrobble(
     artist: item.artist,
     track: item.title,
     timestamp: String(item.listened_at),
-    api_key: p.api_key,
+    api_key: apiKey,
     sk: p.session_key,
   };
   if (item.album) params.album = item.album;
   if (item.duration_sec > 0) params.duration = String(Math.round(item.duration_sec));
+  if (recMbid) params.mbid = recMbid;
 
-  const res = await postAudioScrobblerForm(p.id, params, p.api_secret);
+  const res = await postAudioScrobblerForm(p.id, params, apiSecret);
   if (res.ok) {
     markProviderSynced(p.id);
   }
@@ -376,6 +584,9 @@ export async function scrobbleToEnabledProviders(track: {
   album: string;
   duration_sec: number;
   listened_at?: number;
+  mbid_recording?: string | null;
+  mbid_release?: string | null;
+  mbid_artist?: string | null;
 }): Promise<Array<{ provider: ScrobbleProviderId; ok: boolean; error?: string }>> {
   const providers = getScrobbleProvidersInternal().filter((p) => p.enabled);
   const listenedAt = track.listened_at ?? Math.floor(Date.now() / 1000);
@@ -390,6 +601,9 @@ export async function scrobbleToEnabledProviders(track: {
       album: track.album,
       duration_sec: track.duration_sec,
       listened_at: listenedAt,
+      mbid_recording: track.mbid_recording,
+      mbid_release: track.mbid_release,
+      mbid_artist: track.mbid_artist,
     });
 
     const outcome = await dispatchSingleScrobble(p, {
@@ -398,6 +612,9 @@ export async function scrobbleToEnabledProviders(track: {
       album: track.album,
       duration_sec: track.duration_sec,
       listened_at: listenedAt,
+      mbid_recording: track.mbid_recording,
+      mbid_release: track.mbid_release,
+      mbid_artist: track.mbid_artist,
     });
 
     updateScrobbleStatus(queueId, outcome.ok ? 'sent' : 'failed', outcome.error ?? null);
@@ -428,6 +645,9 @@ export async function retryQueuedScrobbles(): Promise<{
       album: item.album,
       duration_sec: item.duration_sec,
       listened_at: item.listened_at,
+      mbid_recording: item.mbid_recording,
+      mbid_release: item.mbid_release,
+      mbid_artist: item.mbid_artist,
     });
     updateScrobbleStatus(item.id, outcome.ok ? 'sent' : 'failed', outcome.error ?? null);
     if (outcome.ok) sent++;
@@ -445,17 +665,18 @@ export async function sendLoveFeedback(
   const providers = getScrobbleProvidersInternal().filter((p) => p.enabled);
   for (const p of providers) {
     if (p.id === 'lastfm' || p.id === 'librefm') {
-      if (!p.api_key || !p.api_secret || !p.session_key) continue;
+      const { apiKey, apiSecret } = resolveAudioScrobblerAppCredentials(p.id, p);
+      if (!apiKey || !apiSecret || !p.session_key) continue;
       await postAudioScrobblerForm(
         p.id,
         {
           method: loved ? 'track.love' : 'track.unlove',
           artist,
           track: title,
-          api_key: p.api_key,
+          api_key: apiKey,
           sk: p.session_key,
         },
-        p.api_secret
+        apiSecret
       );
     }
   }

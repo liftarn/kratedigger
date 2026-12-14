@@ -34,6 +34,7 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _isSyncingPosition;
     private bool _suppressStartupSave;
     private CancellationTokenSource? _toastCts;
+    private readonly Dictionary<ScrobbleProviderKind, CancellationTokenSource> _authPollTokens = new();
 
     // Navigation & Sidebar
     [ObservableProperty] private NavDestinationKind _activeDestinationKind = NavDestinationKind.Library;
@@ -62,6 +63,13 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private string _scanStatusText = string.Empty;
     [ObservableProperty] private bool _scanOnStartup = true;
     [ObservableProperty] private bool _confirmClearLibrary;
+    [ObservableProperty] private bool _isImportingClementine;
+    [ObservableProperty] private string _clementineImportStatus = string.Empty;
+    [ObservableProperty] private bool _clementineImportSuccess;
+
+    public bool HasClementineImportStatus => !string.IsNullOrWhiteSpace(ClementineImportStatus);
+    public bool ClementineImportOk => HasClementineImportStatus && ClementineImportSuccess;
+    public bool ClementineImportError => HasClementineImportStatus && !ClementineImportSuccess;
 
     // Theme
     [ObservableProperty] private ThemePreference _themeMode = ThemePreference.Dark;
@@ -360,7 +368,8 @@ public partial class MainWindowViewModel : ObservableObject
                 ApiKey = p.ApiKey,
                 HasSavedSecret = !string.IsNullOrWhiteSpace(p.ApiSecret),
                 HasSavedSession = !string.IsNullOrWhiteSpace(p.SessionKey),
-                HasSavedToken = !string.IsNullOrWhiteSpace(p.UserToken)
+                HasSavedToken = !string.IsNullOrWhiteSpace(p.UserToken),
+                HasBuiltInAppCredentials = _scrobbler.HasBuiltInCredentials(p.Kind)
             });
         }
         RefreshScrobbleQueue();
@@ -599,6 +608,17 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowEmptyNoMatches));
     }
     partial void OnLastIndexedAtRawChanged(string value) => OnPropertyChanged(nameof(LastSyncedDisplay));
+    partial void OnClementineImportStatusChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasClementineImportStatus));
+        OnPropertyChanged(nameof(ClementineImportOk));
+        OnPropertyChanged(nameof(ClementineImportError));
+    }
+    partial void OnClementineImportSuccessChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ClementineImportOk));
+        OnPropertyChanged(nameof(ClementineImportError));
+    }
     partial void OnScanOnStartupChanged(bool value)
     {
         if (!_suppressStartupSave)
@@ -895,6 +915,42 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
+    public async Task ImportClementineDatabaseAsync(string clementineDbPath)
+    {
+        if (string.IsNullOrWhiteSpace(clementineDbPath)) return;
+
+        IsImportingClementine = true;
+        ClementineImportStatus = string.Empty;
+        try
+        {
+            var res = await Task.Run(() => _db.ImportClementineDatabase(clementineDbPath));
+            RefreshAllLibraryData();
+
+            if (res.MatchedTracks == 0)
+            {
+                ClementineImportSuccess = true;
+                ClementineImportStatus = $"Scanned {res.ClementineTracksWithPlays} Clementine play records, but no matching tracks were found in your indexed library.";
+                ShowToast("No matching tracks found. Make sure your music folder is indexed first.");
+            }
+            else
+            {
+                ClementineImportSuccess = true;
+                ClementineImportStatus = $"Merged Clementine DB: {res.UpdatedTracks} updated, {res.UnchangedTracks} already higher or equal ({res.MatchedTracks} matched tracks).";
+                ShowToast($"Clementine import complete: updated {res.UpdatedTracks} tracks (max play counts kept).", success: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            ClementineImportSuccess = false;
+            ClementineImportStatus = ex.Message;
+            ShowToast($"Clementine import error: {ex.Message}", error: true);
+        }
+        finally
+        {
+            IsImportingClementine = false;
+        }
+    }
+
     [RelayCommand]
     public void RequestClearLibrary() => ConfirmClearLibrary = true;
 
@@ -1121,25 +1177,170 @@ public partial class MainWindowViewModel : ObservableObject
         var cfg = BuildConfigFromCard(card);
         _db.SaveProvider(cfg);
 
+        card.ApiKey = cfg.ApiKey;
         card.HasSavedSecret = !string.IsNullOrWhiteSpace(cfg.ApiSecret);
         card.HasSavedSession = !string.IsNullOrWhiteSpace(cfg.SessionKey);
         card.HasSavedToken = !string.IsNullOrWhiteSpace(cfg.UserToken);
         card.ApiSecret = string.Empty;
         card.SessionKey = string.Empty;
         card.UserToken = string.Empty;
+        card.IsEditingAppKey = false;
         card.StatusText = "Credentials saved to local SQLite database.";
         card.StatusSuccess = true;
         card.HasStatus = true;
         card.NotifySecretPropertiesChanged();
     }
 
+    public async Task StartBrowserConnectAsync(
+        ScrobbleProviderCardState card,
+        Func<string, Task> launchBrowserAsync)
+    {
+        CancelBrowserConnect(card);
+
+        var cfg = BuildConfigFromCard(card);
+        _db.SaveProvider(cfg);
+
+        var (ok, token, authUrl, msg) = await _scrobbler.StartBrowserAuthAsync(cfg);
+        card.ApiKey = cfg.ApiKey;
+        card.HasSavedSecret = !string.IsNullOrWhiteSpace(cfg.ApiSecret);
+        card.ApiSecret = string.Empty;
+        card.NotifySecretPropertiesChanged();
+
+        if (!ok)
+        {
+            card.StatusText = msg;
+            card.StatusSuccess = false;
+            card.HasStatus = true;
+            card.NotifySecretPropertiesChanged();
+            return;
+        }
+
+        card.IsEditingAppKey = false;
+        card.PendingAuthUrl = authUrl;
+        card.IsAuthorizing = true;
+        card.StatusText = $"Approve access in your browser ({card.DisplayName}). Waiting for confirmation...";
+        card.StatusSuccess = true;
+        card.HasStatus = true;
+        card.NotifySecretPropertiesChanged();
+
+        await launchBrowserAsync(authUrl);
+
+        var cts = new CancellationTokenSource();
+        _authPollTokens[card.Kind] = cts;
+
+        try
+        {
+            for (var attempt = 0; attempt < 90; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cts.Token);
+                var (state, pollMsg) = await _scrobbler.TryCompleteBrowserAuthAsync(cfg, token);
+                if (state == AuthPollState.Succeeded)
+                {
+                    card.Enabled = cfg.Enabled;
+                    card.Username = cfg.Username;
+                    card.HasSavedSecret = !string.IsNullOrWhiteSpace(cfg.ApiSecret);
+                    card.HasSavedSession = !string.IsNullOrWhiteSpace(cfg.SessionKey);
+                    card.IsAuthorizing = false;
+                    card.PendingAuthUrl = string.Empty;
+                    card.StatusText = pollMsg;
+                    card.StatusSuccess = true;
+                    card.HasStatus = true;
+                    card.NotifySecretPropertiesChanged();
+                    ShowToast(pollMsg, success: true);
+                    return;
+                }
+                if (state == AuthPollState.Failed)
+                {
+                    card.IsAuthorizing = false;
+                    card.PendingAuthUrl = string.Empty;
+                    card.StatusText = pollMsg;
+                    card.StatusSuccess = false;
+                    card.HasStatus = true;
+                    card.NotifySecretPropertiesChanged();
+                    return;
+                }
+            }
+
+            card.IsAuthorizing = false;
+            card.PendingAuthUrl = string.Empty;
+            card.StatusText = "Authorization timed out. Click Connect to try again.";
+            card.StatusSuccess = false;
+            card.HasStatus = true;
+            card.NotifySecretPropertiesChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // Canceled by user or restarted
+        }
+        finally
+        {
+            if (_authPollTokens.TryGetValue(card.Kind, out var current) && ReferenceEquals(current, cts))
+            {
+                _authPollTokens.Remove(card.Kind);
+            }
+            cts.Dispose();
+        }
+    }
+
+    public void CancelBrowserConnect(ScrobbleProviderCardState card)
+    {
+        if (_authPollTokens.Remove(card.Kind, out var cts))
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+        if (card.IsAuthorizing)
+        {
+            card.IsAuthorizing = false;
+            card.PendingAuthUrl = string.Empty;
+            card.StatusText = "Browser sign-in canceled.";
+            card.StatusSuccess = false;
+            card.HasStatus = false;
+            card.NotifySecretPropertiesChanged();
+        }
+    }
+
+    public void DisconnectProvider(ScrobbleProviderCardState card)
+    {
+        CancelBrowserConnect(card);
+        var cfg = BuildConfigFromCard(card);
+        cfg.Enabled = false;
+        if (card.IsListenBrainz)
+        {
+            cfg.UserToken = string.Empty;
+            card.UserToken = string.Empty;
+            card.HasSavedToken = false;
+        }
+        else
+        {
+            cfg.SessionKey = string.Empty;
+            card.SessionKey = string.Empty;
+            card.HasSavedSession = false;
+        }
+        _db.SaveProvider(cfg);
+
+        card.Enabled = false;
+        card.StatusText = $"Disconnected from {card.DisplayName}.";
+        card.StatusSuccess = true;
+        card.HasStatus = true;
+        card.NotifySecretPropertiesChanged();
+    }
+
+    public void ToggleEditAppKey(ScrobbleProviderCardState card)
+    {
+        card.IsEditingAppKey = !card.IsEditingAppKey;
+    }
+
     [RelayCommand]
     public async Task AuthorizeProviderAsync(ScrobbleProviderCardState card)
     {
+        CancelBrowserConnect(card);
         var cfg = BuildConfigFromCard(card);
         var (ok, msg) = await _scrobbler.AuthenticateMobileSessionAsync(cfg, card.AuthPassword);
         card.AuthPassword = string.Empty;
+        card.Enabled = cfg.Enabled;
         card.Username = cfg.Username;
+        card.ApiKey = cfg.ApiKey;
         card.HasSavedSecret = !string.IsNullOrWhiteSpace(cfg.ApiSecret);
         card.HasSavedSession = !string.IsNullOrWhiteSpace(cfg.SessionKey);
         card.StatusText = msg;

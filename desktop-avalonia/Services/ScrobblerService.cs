@@ -6,17 +6,51 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Reflection;
 using KrateDigger.Models;
 
 namespace KrateDigger.Services;
+
+public enum AuthPollState
+{
+    Pending,
+    Succeeded,
+    Failed
+}
 
 public sealed class ScrobblerService
 {
     private const string LastFmEndpoint = "https://ws.audioscrobbler.com/2.0/";
     private const string LibreFmEndpoint = "https://libre.fm/2.0/";
+    private const string LastFmAuthPage = "https://www.last.fm/api/auth/";
+    private const string LibreFmAuthPage = "https://libre.fm/api/auth/";
     private const string ListenBrainzSubmitUrl = "https://api.listenbrainz.org/1/submit-listens";
     private const string ListenBrainzValidateUrl = "https://api.listenbrainz.org/1/validate-token";
+
+    private static readonly Regex ExactUuidRegex = new(
+        @"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string? CleanSingleMbid(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim().ToLowerInvariant();
+        return ExactUuidRegex.IsMatch(trimmed) ? trimmed : null;
+    }
+
+    private static string[]? CleanArtistMbids(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var list = value
+            .Split([' ', ',', ';', '/'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => s.ToLowerInvariant())
+            .Where(s => ExactUuidRegex.IsMatch(s))
+            .Distinct()
+            .ToArray();
+        return list.Length > 0 ? list : null;
+    }
 
     private readonly DatabaseService _db;
     private readonly HttpClient _http;
@@ -26,6 +60,84 @@ public sealed class ScrobblerService
         _db = db;
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("KrateDigger/1.0");
+    }
+
+    private static (string Key, string Secret) GetBuiltInLastFmCredentials()
+    {
+        var envKey = Environment.GetEnvironmentVariable("LASTFM_API_KEY")?.Trim() ?? string.Empty;
+        var envSec = Environment.GetEnvironmentVariable("LASTFM_API_SECRET")?.Trim() ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(envKey) && !string.IsNullOrWhiteSpace(envSec))
+        {
+            return (envKey, envSec);
+        }
+
+        var attrs = typeof(ScrobblerService).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>();
+        string metaKey = string.Empty, metaSec = string.Empty;
+        foreach (var a in attrs)
+        {
+            if (a.Key == "LastFmApiKey" && !string.IsNullOrWhiteSpace(a.Value)) metaKey = a.Value.Trim();
+            else if (a.Key == "LastFmApiSecret" && !string.IsNullOrWhiteSpace(a.Value)) metaSec = a.Value.Trim();
+        }
+        return (!string.IsNullOrWhiteSpace(metaKey) && !string.IsNullOrWhiteSpace(metaSec))
+            ? (metaKey, metaSec)
+            : (string.Empty, string.Empty);
+    }
+
+    public bool HasBuiltInCredentials(ScrobbleProviderKind kind)
+    {
+        if (kind == ScrobbleProviderKind.LibreFm) return true;
+        if (kind == ScrobbleProviderKind.LastFm)
+        {
+            var (k, s) = GetBuiltInLastFmCredentials();
+            return !string.IsNullOrWhiteSpace(k) && !string.IsNullOrWhiteSpace(s);
+        }
+        return false;
+    }
+
+    private void EnsureEffectiveAppCredentials(ScrobbleProviderConfig provider)
+    {
+        if (provider.Kind == ScrobbleProviderKind.ListenBrainz) return;
+
+        if (!string.IsNullOrWhiteSpace(provider.ApiKey) && !string.IsNullOrWhiteSpace(provider.ApiSecret))
+        {
+            return;
+        }
+
+        if (provider.Kind == ScrobbleProviderKind.LibreFm)
+        {
+            var envKey = Environment.GetEnvironmentVariable("LIBREFM_API_KEY")?.Trim();
+            var envSec = Environment.GetEnvironmentVariable("LIBREFM_API_SECRET")?.Trim();
+            var changed = false;
+            if (string.IsNullOrWhiteSpace(provider.ApiKey))
+            {
+                provider.ApiKey = !string.IsNullOrWhiteSpace(envKey)
+                    ? envKey
+                    : Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(provider.ApiSecret))
+            {
+                provider.ApiSecret = !string.IsNullOrWhiteSpace(envSec)
+                    ? envSec
+                    : Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                changed = true;
+            }
+            if (changed)
+            {
+                _db.SaveProvider(provider);
+            }
+            return;
+        }
+
+        var (defKey, defSec) = GetBuiltInLastFmCredentials();
+        if (string.IsNullOrWhiteSpace(provider.ApiKey) && !string.IsNullOrWhiteSpace(defKey))
+        {
+            provider.ApiKey = defKey;
+        }
+        if (string.IsNullOrWhiteSpace(provider.ApiSecret) && !string.IsNullOrWhiteSpace(defSec))
+        {
+            provider.ApiSecret = defSec;
+        }
     }
 
     private static string SignParams(IDictionary<string, string> parameters, string apiSecret)
@@ -42,6 +154,130 @@ public sealed class ScrobblerService
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    public async Task<(bool Ok, string Token, string AuthUrl, string Message)> StartBrowserAuthAsync(
+        ScrobbleProviderConfig provider)
+    {
+        if (provider.Kind == ScrobbleProviderKind.ListenBrainz)
+        {
+            return (false, string.Empty, string.Empty, "ListenBrainz uses a User Token instead.");
+        }
+
+        EnsureEffectiveAppCredentials(provider);
+        if (string.IsNullOrWhiteSpace(provider.ApiKey) || string.IsNullOrWhiteSpace(provider.ApiSecret))
+        {
+            return (false, string.Empty, string.Empty, "Enter your Last.fm API Key and Shared Secret first.");
+        }
+
+        var query = new Dictionary<string, string>
+        {
+            ["method"] = "auth.getToken",
+            ["api_key"] = provider.ApiKey.Trim()
+        };
+        query["api_sig"] = SignParams(query, provider.ApiSecret.Trim());
+        query["format"] = "json";
+
+        var endpoint = provider.Kind == ScrobbleProviderKind.LibreFm ? LibreFmEndpoint : LastFmEndpoint;
+        try
+        {
+            var qs = string.Join("&", query.Select(kv => $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value)}"));
+            using var res = await _http.GetAsync($"{endpoint}?{qs}");
+            var json = await res.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+
+            if (doc.RootElement.TryGetProperty("token", out var tokenEl))
+            {
+                var token = tokenEl.GetString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    var authBase = provider.Kind == ScrobbleProviderKind.LibreFm ? LibreFmAuthPage : LastFmAuthPage;
+                    var authUrl = $"{authBase}?api_key={Uri.EscapeDataString(provider.ApiKey.Trim())}&token={Uri.EscapeDataString(token)}";
+                    return (true, token, authUrl, $"Approve {provider.DisplayName} in your browser to finish connecting.");
+                }
+            }
+
+            var errMsg = doc.RootElement.TryGetProperty("message", out var msgEl)
+                ? msgEl.GetString() ?? $"HTTP {(int)res.StatusCode}"
+                : $"HTTP {(int)res.StatusCode}";
+            return (false, string.Empty, string.Empty, errMsg);
+        }
+        catch (Exception ex)
+        {
+            return (false, string.Empty, string.Empty, ex.Message);
+        }
+    }
+
+    public async Task<(AuthPollState State, string Message)> TryCompleteBrowserAuthAsync(
+        ScrobbleProviderConfig provider,
+        string token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return (AuthPollState.Failed, "Missing authorization token.");
+        }
+
+        EnsureEffectiveAppCredentials(provider);
+        if (string.IsNullOrWhiteSpace(provider.ApiKey) || string.IsNullOrWhiteSpace(provider.ApiSecret))
+        {
+            return (AuthPollState.Failed, "Missing API Key or Shared Secret.");
+        }
+
+        var query = new Dictionary<string, string>
+        {
+            ["method"] = "auth.getSession",
+            ["api_key"] = provider.ApiKey.Trim(),
+            ["token"] = token.Trim()
+        };
+        query["api_sig"] = SignParams(query, provider.ApiSecret.Trim());
+        query["format"] = "json";
+
+        var endpoint = provider.Kind == ScrobbleProviderKind.LibreFm ? LibreFmEndpoint : LastFmEndpoint;
+        try
+        {
+            var qs = string.Join("&", query.Select(kv => $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value)}"));
+            using var res = await _http.GetAsync($"{endpoint}?{qs}");
+            var json = await res.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+
+            if (doc.RootElement.TryGetProperty("session", out var sessionEl) &&
+                sessionEl.TryGetProperty("key", out var keyEl))
+            {
+                var sessionKey = keyEl.GetString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(sessionKey))
+                {
+                    provider.SessionKey = sessionKey;
+                    if (sessionEl.TryGetProperty("name", out var nameEl) && !string.IsNullOrWhiteSpace(nameEl.GetString()))
+                    {
+                        provider.Username = nameEl.GetString()!;
+                    }
+                    provider.Enabled = true;
+                    _db.SaveProvider(provider);
+                    return (AuthPollState.Succeeded, $"Connected to {provider.DisplayName} as {provider.Username}.");
+                }
+            }
+
+            var errCode = doc.RootElement.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.Number
+                ? errEl.GetInt32()
+                : 0;
+            var errMsg = doc.RootElement.TryGetProperty("message", out var msgEl)
+                ? msgEl.GetString() ?? string.Empty
+                : string.Empty;
+
+            if (errCode == 14 ||
+                errMsg.Contains("not been authorized", StringComparison.OrdinalIgnoreCase) ||
+                errMsg.Contains("unauthorized token", StringComparison.OrdinalIgnoreCase))
+            {
+                return (AuthPollState.Pending, "Waiting for browser approval...");
+            }
+
+            return (AuthPollState.Failed, string.IsNullOrWhiteSpace(errMsg) ? $"HTTP {(int)res.StatusCode}" : errMsg);
+        }
+        catch
+        {
+            // Keep polling on transient network hiccups
+            return (AuthPollState.Pending, "Waiting for browser approval...");
+        }
+    }
+
     public async Task<(bool Ok, string Message)> AuthenticateMobileSessionAsync(
         ScrobbleProviderConfig provider,
         string password)
@@ -51,6 +287,7 @@ public sealed class ScrobblerService
             return (false, "ListenBrainz uses a User Token instead of password sign-in.");
         }
 
+        EnsureEffectiveAppCredentials(provider);
         if (string.IsNullOrWhiteSpace(provider.Username) ||
             string.IsNullOrWhiteSpace(password) ||
             string.IsNullOrWhiteSpace(provider.ApiKey) ||
@@ -84,8 +321,9 @@ public sealed class ScrobblerService
                 {
                     provider.Username = nameEl.GetString()!;
                 }
+                provider.Enabled = true;
                 _db.SaveProvider(provider);
-                return (true, $"Signed in to {provider.DisplayName} as {provider.Username}. Session key stored.");
+                return (true, $"Connected to {provider.DisplayName} as {provider.Username}.");
             }
 
             var errMsg = doc.RootElement.TryGetProperty("message", out var msgEl)
@@ -132,13 +370,14 @@ public sealed class ScrobblerService
                 return (false, "ListenBrainz token is invalid.");
             }
 
+            EnsureEffectiveAppCredentials(provider);
             if (string.IsNullOrWhiteSpace(provider.ApiKey))
             {
                 return (false, "Please save an API key first.");
             }
             if (string.IsNullOrWhiteSpace(provider.SessionKey))
             {
-                return (false, "Missing session key — authorize or paste a session key first.");
+                return (false, $"Not connected — click Connect with {provider.DisplayName} first.");
             }
 
             var endpoint = provider.Kind == ScrobbleProviderKind.LibreFm ? LibreFmEndpoint : LastFmEndpoint;
@@ -158,11 +397,25 @@ public sealed class ScrobblerService
 
     public async Task SendNowPlayingAsync(TrackItem track)
     {
+        var recMbid = CleanSingleMbid(track.MbidRecording);
+        var relMbid = CleanSingleMbid(track.MbidRelease);
+        var artMbids = CleanArtistMbids(track.MbidArtist);
+
         foreach (var provider in _db.GetProviders().Where(p => p.Enabled))
         {
             if (provider.Kind == ScrobbleProviderKind.ListenBrainz)
             {
                 if (string.IsNullOrWhiteSpace(provider.UserToken)) continue;
+                var additionalInfo = new Dictionary<string, object>
+                {
+                    ["duration_ms"] = (int)(track.DurationSeconds * 1000),
+                    ["media_player"] = "Kratedigger",
+                    ["submission_client"] = "Kratedigger"
+                };
+                if (recMbid is not null) additionalInfo["recording_mbid"] = recMbid;
+                if (relMbid is not null) additionalInfo["release_mbid"] = relMbid;
+                if (artMbids is not null) additionalInfo["artist_mbids"] = artMbids;
+
                 var payload = new
                 {
                     listen_type = "playing_now",
@@ -175,11 +428,7 @@ public sealed class ScrobblerService
                                 artist_name = track.Artist,
                                 track_name = track.Title,
                                 release_name = track.Album,
-                                additional_info = new
-                                {
-                                    duration_ms = (int)(track.DurationSeconds * 1000),
-                                    media_player = "Kratedigger"
-                                }
+                                additional_info = additionalInfo
                             }
                         }
                     }
@@ -191,6 +440,7 @@ public sealed class ScrobblerService
             }
             else
             {
+                EnsureEffectiveAppCredentials(provider);
                 if (string.IsNullOrWhiteSpace(provider.ApiKey) ||
                     string.IsNullOrWhiteSpace(provider.ApiSecret) ||
                     string.IsNullOrWhiteSpace(provider.SessionKey))
@@ -207,6 +457,7 @@ public sealed class ScrobblerService
                     ["api_key"] = provider.ApiKey,
                     ["sk"] = provider.SessionKey
                 };
+                if (recMbid is not null) form["mbid"] = recMbid;
                 form["api_sig"] = SignParams(form, provider.ApiSecret);
                 form["format"] = "json";
 
@@ -230,11 +481,15 @@ public sealed class ScrobblerService
                 Title = track.Title,
                 Album = track.Album,
                 DurationSeconds = (int)Math.Round(track.DurationSeconds),
-                ListenedAtUnix = listenedUnix
+                ListenedAtUnix = listenedUnix,
+                MbidRecording = track.MbidRecording,
+                MbidRelease = track.MbidRelease,
+                MbidArtist = track.MbidArtist
             });
 
             var ok = await SubmitQueueEntryAsync(provider, queueId, track.Artist, track.Title, track.Album,
-                (int)Math.Round(track.DurationSeconds), listenedUnix);
+                (int)Math.Round(track.DurationSeconds), listenedUnix,
+                track.MbidRecording, track.MbidRelease, track.MbidArtist);
             if (ok) sentProviders.Add(provider.DisplayName);
         }
         return sentProviders;
@@ -252,7 +507,8 @@ public sealed class ScrobblerService
                 continue;
             }
             var ok = await SubmitQueueEntryAsync(provider, item.Id, item.Artist, item.Title, item.Album,
-                item.DurationSeconds, item.ListenedAtUnix);
+                item.DurationSeconds, item.ListenedAtUnix,
+                item.MbidRecording, item.MbidRelease, item.MbidArtist);
             if (ok) sent++;
             else failed++;
         }
@@ -266,8 +522,15 @@ public sealed class ScrobblerService
         string title,
         string album,
         int durationSec,
-        long listenedUnix)
+        long listenedUnix,
+        string? mbidRecording,
+        string? mbidRelease,
+        string? mbidArtist)
     {
+        var recMbid = CleanSingleMbid(mbidRecording);
+        var relMbid = CleanSingleMbid(mbidRelease);
+        var artMbids = CleanArtistMbids(mbidArtist);
+
         try
         {
             if (provider.Kind == ScrobbleProviderKind.ListenBrainz)
@@ -277,6 +540,16 @@ public sealed class ScrobblerService
                     _db.UpdateScrobbleStatus(queueId, "failed", "Missing ListenBrainz token");
                     return false;
                 }
+                var additionalInfo = new Dictionary<string, object>
+                {
+                    ["media_player"] = "Kratedigger",
+                    ["submission_client"] = "Kratedigger"
+                };
+                if (durationSec > 0) additionalInfo["duration_ms"] = durationSec * 1000;
+                if (recMbid is not null) additionalInfo["recording_mbid"] = recMbid;
+                if (relMbid is not null) additionalInfo["release_mbid"] = relMbid;
+                if (artMbids is not null) additionalInfo["artist_mbids"] = artMbids;
+
                 var payload = new
                 {
                     listen_type = "single",
@@ -290,11 +563,7 @@ public sealed class ScrobblerService
                                 artist_name = artist,
                                 track_name = title,
                                 release_name = album,
-                                additional_info = new
-                                {
-                                    duration_ms = durationSec * 1000,
-                                    media_player = "Kratedigger"
-                                }
+                                additional_info = additionalInfo
                             }
                         }
                     }
@@ -308,6 +577,7 @@ public sealed class ScrobblerService
                 return res.IsSuccessStatusCode;
             }
 
+            EnsureEffectiveAppCredentials(provider);
             if (string.IsNullOrWhiteSpace(provider.ApiKey) ||
                 string.IsNullOrWhiteSpace(provider.ApiSecret) ||
                 string.IsNullOrWhiteSpace(provider.SessionKey))
@@ -327,6 +597,7 @@ public sealed class ScrobblerService
                 ["api_key"] = provider.ApiKey,
                 ["sk"] = provider.SessionKey
             };
+            if (recMbid is not null) form["mbid"] = recMbid;
             form["api_sig"] = SignParams(form, provider.ApiSecret);
             form["format"] = "json";
 

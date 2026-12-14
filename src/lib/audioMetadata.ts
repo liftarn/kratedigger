@@ -107,6 +107,55 @@ function inferFromPath(relativePath: string, fileName: string): {
   };
 }
 
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+function extractFirstMbid(raw: string): string | null {
+  const match = raw.match(UUID_RE);
+  return match && match.length > 0 ? match[0].toLowerCase() : null;
+}
+
+function mergeArtistMbids(existing: string | null | undefined, raw: string): string | null {
+  const found = raw.match(UUID_RE) ?? [];
+  if (found.length === 0) return existing ?? null;
+  const set = new Set<string>(
+    (existing ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  for (const id of found) {
+    set.add(id.toLowerCase());
+  }
+  return set.size > 0 ? Array.from(set).join(',') : null;
+}
+
+function decodeTxxxFrame(frameData: Uint8Array): { description: string; value: string } | null {
+  if (frameData.length < 2) return null;
+  const enc = frameData[0];
+  let sepIdx = -1;
+  let valStart = frameData.length;
+
+  if (enc === 1 || enc === 2) {
+    for (let i = 1; i + 1 < frameData.length; i += 2) {
+      if (frameData[i] === 0 && frameData[i + 1] === 0) {
+        sepIdx = i;
+        valStart = i + 2;
+        break;
+      }
+    }
+  } else {
+    sepIdx = frameData.indexOf(0, 1);
+    valStart = sepIdx >= 0 ? sepIdx + 1 : frameData.length;
+  }
+
+  if (sepIdx < 1 || valStart >= frameData.length) return null;
+  const description = decodeText(frameData.subarray(1, sepIdx), enc);
+  const rawValSlice = frameData.subarray(valStart);
+  // ID3v2.4 can separate multi-value strings with null bytes; replace internal nulls with spaces so UUID regex finds all of them
+  const value = decodeText(rawValSlice, enc).replace(/\0+/g, ' ').trim();
+  return { description, value };
+}
+
 interface ParsedPartialTags {
   title?: string;
   artist?: string;
@@ -119,6 +168,9 @@ interface ParsedPartialTags {
   bit_depth?: number | null;
   bitrate?: number | null;
   cover_data_url?: string | null;
+  mbid_recording?: string | null;
+  mbid_release?: string | null;
+  mbid_artist?: string | null;
 }
 
 function parseId3v2(buffer: ArrayBuffer): ParsedPartialTags & { tagSize: number } {
@@ -225,6 +277,46 @@ function parseId3v2(buffer: ArrayBuffer): ParsedPartialTags & { tagSize: number 
       if (pos < frameData.length) {
         result.cover_data_url = makeCoverDataUrl(mime, frameData.subarray(pos));
       }
+    } else if (frameId === 'UFID' || frameId === 'UFI') {
+      const sep = frameData.indexOf(0);
+      if (sep > 0 && sep + 1 < frameData.length) {
+        const owner = new TextDecoder('ascii').decode(frameData.subarray(0, sep)).trim().toLowerCase();
+        if (owner === 'http://musicbrainz.org') {
+          const ident = new TextDecoder('ascii')
+            .decode(frameData.subarray(sep + 1))
+            .replace(/\0+$/g, '')
+            .trim();
+          const mbid = extractFirstMbid(ident);
+          if (mbid) result.mbid_recording = mbid;
+        }
+      }
+    } else if (frameId === 'TXXX' || frameId === 'TXX') {
+      const txxx = decodeTxxxFrame(frameData);
+      if (txxx) {
+        const desc = txxx.description.trim().toLowerCase();
+        if (
+          !result.mbid_recording &&
+          (desc === 'musicbrainz recording id' ||
+            desc === 'musicbrainz track id' ||
+            desc === 'musicbrainz_trackid' ||
+            desc === 'musicbrainz_recordingid')
+        ) {
+          const mbid = extractFirstMbid(txxx.value);
+          if (mbid) result.mbid_recording = mbid;
+        } else if (
+          desc === 'musicbrainz album id' ||
+          desc === 'musicbrainz release id' ||
+          desc === 'musicbrainz_albumid'
+        ) {
+          const mbid = extractFirstMbid(txxx.value);
+          if (mbid) result.mbid_release = mbid;
+        } else if (
+          desc === 'musicbrainz artist id' ||
+          desc === 'musicbrainz_artistid'
+        ) {
+          result.mbid_artist = mergeArtistMbids(result.mbid_artist, txxx.value);
+        }
+      }
     }
   }
 
@@ -304,6 +396,16 @@ function parseVorbisComments(
     } else if (key === 'DATE' || key === 'YEAR') {
       const y = parseInt(val.slice(0, 4), 10);
       if (Number.isFinite(y) && y > 1800 && y < 2200) result.year = y;
+    } else if (key === 'MUSICBRAINZ_TRACKID' || key === 'MUSICBRAINZ_RECORDINGID') {
+      const mbid = extractFirstMbid(val);
+      if (mbid && (!result.mbid_recording || key === 'MUSICBRAINZ_RECORDINGID')) {
+        result.mbid_recording = mbid;
+      }
+    } else if (key === 'MUSICBRAINZ_ALBUMID' || key === 'MUSICBRAINZ_RELEASEID') {
+      const mbid = extractFirstMbid(val);
+      if (mbid) result.mbid_release = mbid;
+    } else if (key === 'MUSICBRAINZ_ARTISTID') {
+      result.mbid_artist = mergeArtistMbids(result.mbid_artist, val);
     }
   }
   return result;
@@ -639,5 +741,8 @@ export async function parseAudioFileMetadata(
     bit_depth: tags.bit_depth ?? null,
     bitrate: tags.bitrate ?? null,
     cover_data_url: tags.cover_data_url ?? null,
+    mbid_recording: tags.mbid_recording ?? null,
+    mbid_release: tags.mbid_release ?? null,
+    mbid_artist: tags.mbid_artist ?? null,
   };
 }

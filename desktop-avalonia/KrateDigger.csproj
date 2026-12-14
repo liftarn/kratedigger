@@ -29,4 +29,16 @@
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <EffectiveLastFmApiKey>$(LastFmApiKey)</EffectiveLastFmApiKey>
+    <EffectiveLastFmApiKey Condition="'$(EffectiveLastFmApiKey)' == ''">$(LASTFM_API_KEY)</EffectiveLastFmApiKey>
+    <EffectiveLastFmApiSecret>$(LastFmApiSecret)</EffectiveLastFmApiSecret>
+    <EffectiveLastFmApiSecret Condition="'$(EffectiveLastFmApiSecret)' == ''">$(LASTFM_API_SECRET)</EffectiveLastFmApiSecret>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EffectiveLastFmApiKey)' != '' and '$(EffectiveLastFmApiSecret)' != ''">
+    <AssemblyMetadata Include="LastFmApiKey" Value="$(EffectiveLastFmApiKey)" />
+    <AssemblyMetadata Include="LastFmApiSecret" Value="$(EffectiveLastFmApiSecret)" />
+  </ItemGroup>
 </Project>

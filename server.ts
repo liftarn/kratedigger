@@ -1,6 +1,8 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import type { ScrobbleProviderId, StatsPeriod, TrackUpsertInput } from './src/types/music.ts';
@@ -18,6 +20,7 @@ import {
   getTrackById,
   getTrackFingerprints,
   getTracks,
+  importClementineDatabase,
   removeTrackFromPlaylist,
   recordTrackPlay,
   syncLibraryTracks,
@@ -27,10 +30,12 @@ import {
 } from './server/db.ts';
 import {
   authenticateAudioScrobblerMobile,
+  pollAudioScrobblerBrowserAuth,
   retryQueuedScrobbles,
   scrobbleToEnabledProviders,
   sendLoveFeedback,
   sendNowPlayingToEnabledProviders,
+  startAudioScrobblerBrowserAuth,
   testScrobbleProviderConnection,
 } from './server/scrobbler.ts';
 
@@ -101,6 +106,38 @@ async function startServer() {
       settings: getSettings(),
     });
   });
+
+  app.post(
+    '/api/library/import-clementine',
+    express.raw({ type: 'application/octet-stream', limit: '64mb' }),
+    (req, res) => {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buf.length < 100 || buf.subarray(0, 16).toString('utf8') !== 'SQLite format 3\0') {
+        res.status(400).json({ error: 'Please select a valid Clementine SQLite database file.' });
+        return;
+      }
+
+      const tempPath = path.join(os.tmpdir(), `kratedigger-clem-${crypto.randomUUID()}.db`);
+      try {
+        fs.writeFileSync(tempPath, buf);
+        const result = importClementineDatabase(tempPath);
+        res.json({
+          result,
+          counts: getSmartCounts(),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to import Clementine database.',
+        });
+      } finally {
+        try {
+          if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+        } catch {
+          // Ignore temp file cleanup errors
+        }
+      }
+    }
+  );
 
   app.delete('/api/library', (_req, res) => {
     clearLibrary();
@@ -174,6 +211,9 @@ async function startServer() {
         title: updated.title,
         album: updated.album,
         duration_sec: updated.duration_sec,
+        mbid_recording: updated.mbid_recording,
+        mbid_release: updated.mbid_release,
+        mbid_artist: updated.mbid_artist,
       });
     }
 
@@ -258,6 +298,8 @@ async function startServer() {
       api_secret?: unknown;
       session_key?: unknown;
       user_token?: unknown;
+      clear_session?: unknown;
+      clear_token?: unknown;
     };
     const updated = updateScrobbleProvider(id, {
       enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
@@ -266,8 +308,48 @@ async function startServer() {
       api_secret: typeof body.api_secret === 'string' ? body.api_secret : undefined,
       session_key: typeof body.session_key === 'string' ? body.session_key : undefined,
       user_token: typeof body.user_token === 'string' ? body.user_token : undefined,
+      clear_session: body.clear_session === true,
+      clear_token: body.clear_token === true,
     });
     res.json({ provider: updated });
+  });
+
+  app.post('/api/scrobble/providers/:id/auth-start', async (req, res) => {
+    const id = req.params.id;
+    if (id !== 'lastfm' && id !== 'librefm') {
+      res.status(400).json({ error: 'Browser auth applies to Last.fm and Libre.fm only' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      api_key?: unknown;
+      api_secret?: unknown;
+    };
+    const result = await startAudioScrobblerBrowserAuth(
+      id,
+      typeof body.api_key === 'string' ? body.api_key : undefined,
+      typeof body.api_secret === 'string' ? body.api_secret : undefined
+    );
+    res.status(result.ok ? 200 : 400).json({
+      ...result,
+      providers: getScrobbleProvidersView(),
+    });
+  });
+
+  app.post('/api/scrobble/providers/:id/auth-poll', async (req, res) => {
+    const id = req.params.id;
+    if (id !== 'lastfm' && id !== 'librefm') {
+      res.status(400).json({ error: 'Browser auth applies to Last.fm and Libre.fm only' });
+      return;
+    }
+    const body = (req.body ?? {}) as { token?: unknown };
+    const result = await pollAudioScrobblerBrowserAuth(
+      id,
+      typeof body.token === 'string' ? body.token : ''
+    );
+    res.json({
+      ...result,
+      providers: result.status === 'connected' ? getScrobbleProvidersView() : undefined,
+    });
   });
 
   app.post('/api/scrobble/providers/:id/auth-mobile', async (req, res) => {
@@ -321,6 +403,9 @@ async function startServer() {
       title: track.title,
       album: track.album,
       duration_sec: track.duration_sec,
+      mbid_recording: track.mbid_recording,
+      mbid_release: track.mbid_release,
+      mbid_artist: track.mbid_artist,
     });
     res.json({ results });
   });

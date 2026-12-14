@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
 using KrateDigger.Models;
 using Microsoft.Data.Sqlite;
 
@@ -122,6 +124,32 @@ public sealed class DatabaseService
             INSERT OR IGNORE INTO scrobble_providers (id, display_name) VALUES ('ListenBrainz', 'ListenBrainz');
         ";
         cmd.ExecuteNonQuery();
+
+        EnsureColumn(conn, "tracks", "mbid_recording", "TEXT");
+        EnsureColumn(conn, "tracks", "mbid_release", "TEXT");
+        EnsureColumn(conn, "tracks", "mbid_artist", "TEXT");
+        EnsureColumn(conn, "scrobble_queue", "mbid_recording", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "scrobble_queue", "mbid_release", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "scrobble_queue", "mbid_artist", "TEXT NOT NULL DEFAULT ''");
+    }
+
+    private static void EnsureColumn(SqliteConnection conn, string table, string column, string definition)
+    {
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = $"PRAGMA table_info({table})";
+        using var r = pragma.ExecuteReader();
+        while (r.Read())
+        {
+            if (!r.IsDBNull(1) && string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+        r.Close();
+
+        using var alter = conn.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition}";
+        alter.ExecuteNonQuery();
     }
 
     public string GetSetting(string key, string fallback = "")
@@ -193,10 +221,12 @@ public sealed class DatabaseService
                     INSERT INTO tracks (
                         file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
                         track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
+                        mbid_recording, mbid_release, mbid_artist,
                         is_liked, play_count, last_played_at, indexed_at, updated_at, missing
                     ) VALUES (
                         $path, $fname, $mtime, $size, $title, $artist, $album,
                         $num, $dur, $fmt, $sr, $bd, $cover,
+                        $mbRec, $mbRel, $mbArt,
                         0, 0, NULL, $now, $now, 0
                     )";
                 ins.Parameters.AddWithValue("$path", item.FilePath);
@@ -212,6 +242,9 @@ public sealed class DatabaseService
                 ins.Parameters.AddWithValue("$sr", (object?)item.SampleRate ?? DBNull.Value);
                 ins.Parameters.AddWithValue("$bd", (object?)item.BitDepth ?? DBNull.Value);
                 ins.Parameters.AddWithValue("$cover", (object?)item.CoverArtBytes ?? DBNull.Value);
+                ins.Parameters.AddWithValue("$mbRec", (object?)item.MbidRecording ?? DBNull.Value);
+                ins.Parameters.AddWithValue("$mbRel", (object?)item.MbidRelease ?? DBNull.Value);
+                ins.Parameters.AddWithValue("$mbArt", (object?)item.MbidArtist ?? DBNull.Value);
                 ins.Parameters.AddWithValue("$now", now);
                 ins.ExecuteNonQuery();
                 added++;
@@ -238,6 +271,9 @@ public sealed class DatabaseService
                         sample_rate = $sr,
                         bit_depth = $bd,
                         cover_art = COALESCE($cover, cover_art),
+                        mbid_recording = $mbRec,
+                        mbid_release = $mbRel,
+                        mbid_artist = $mbArt,
                         updated_at = $now,
                         missing = 0
                     WHERE id = $id";
@@ -253,6 +289,9 @@ public sealed class DatabaseService
                 upd.Parameters.AddWithValue("$sr", (object?)item.SampleRate ?? DBNull.Value);
                 upd.Parameters.AddWithValue("$bd", (object?)item.BitDepth ?? DBNull.Value);
                 upd.Parameters.AddWithValue("$cover", (object?)item.CoverArtBytes ?? DBNull.Value);
+                upd.Parameters.AddWithValue("$mbRec", (object?)item.MbidRecording ?? DBNull.Value);
+                upd.Parameters.AddWithValue("$mbRel", (object?)item.MbidRelease ?? DBNull.Value);
+                upd.Parameters.AddWithValue("$mbArt", (object?)item.MbidArtist ?? DBNull.Value);
                 upd.Parameters.AddWithValue("$now", now);
                 upd.Parameters.AddWithValue("$id", id);
                 upd.ExecuteNonQuery();
@@ -360,7 +399,10 @@ public sealed class DatabaseService
         IsLiked = r.GetInt32(14) == 1,
         PlayCount = r.GetInt32(15),
         LastPlayedAt = r.IsDBNull(16) ? null : DateTimeOffset.Parse(r.GetString(16)),
-        Missing = r.GetInt32(17) == 1
+        Missing = r.GetInt32(17) == 1,
+        MbidRecording = r.IsDBNull(18) ? null : r.GetString(18),
+        MbidRelease = r.IsDBNull(19) ? null : r.GetString(19),
+        MbidArtist = r.IsDBNull(20) ? null : r.GetString(20)
     };
 
     public List<TrackItem> GetTracks(
@@ -401,7 +443,8 @@ public sealed class DatabaseService
         cmd.CommandText = $@"
             SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
                    track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
-                   is_liked, play_count, last_played_at, missing
+                   is_liked, play_count, last_played_at, missing,
+                   mbid_recording, mbid_release, mbid_artist
             FROM tracks
             WHERE {whereClause}
             ORDER BY {orderClause}
@@ -438,7 +481,8 @@ public sealed class DatabaseService
         cmd.CommandText = $@"
             SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
                    t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, t.cover_art,
-                   t.is_liked, t.play_count, t.last_played_at, t.missing
+                   t.is_liked, t.play_count, t.last_played_at, t.missing,
+                   t.mbid_recording, t.mbid_release, t.mbid_artist
             FROM playlist_tracks pt
             JOIN tracks t ON t.id = pt.track_id
             WHERE {whereClause}
@@ -678,7 +722,8 @@ public sealed class DatabaseService
                 tCmd.CommandText = @"
                     SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
                            track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
-                           is_liked, play_count, last_played_at, missing
+                           is_liked, play_count, last_played_at, missing,
+                           mbid_recording, mbid_release, mbid_artist
                     FROM tracks
                     WHERE missing = 0 AND play_count > 0
                     ORDER BY play_count DESC, last_played_at DESC
@@ -751,7 +796,8 @@ public sealed class DatabaseService
                 tCmd.CommandText = @"
                     SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
                            t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, t.cover_art,
-                           t.is_liked, COUNT(pe.id) AS period_plays, MAX(pe.played_at) AS last_ev, t.missing
+                           t.is_liked, COUNT(pe.id) AS period_plays, MAX(pe.played_at) AS last_ev, t.missing,
+                           t.mbid_recording, t.mbid_release, t.mbid_artist
                     FROM play_events pe
                     JOIN tracks t ON t.id = pe.track_id
                     WHERE t.missing = 0 AND pe.played_at >= $cutoff
@@ -846,8 +892,9 @@ public sealed class DatabaseService
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             INSERT INTO scrobble_queue (
-                provider, track_id, artist, title, album, duration_sec, listened_at, status, attempts, created_at
-            ) VALUES ($prov, $tid, $artist, $title, $album, $dur, $ts, 'pending', 0, $now);
+                provider, track_id, artist, title, album, duration_sec, listened_at,
+                mbid_recording, mbid_release, mbid_artist, status, attempts, created_at
+            ) VALUES ($prov, $tid, $artist, $title, $album, $dur, $ts, $mbRec, $mbRel, $mbArt, 'pending', 0, $now);
             SELECT last_insert_rowid();";
         cmd.Parameters.AddWithValue("$prov", entry.Provider.ToString());
         cmd.Parameters.AddWithValue("$tid", (object?)entry.TrackId ?? DBNull.Value);
@@ -856,6 +903,9 @@ public sealed class DatabaseService
         cmd.Parameters.AddWithValue("$album", entry.Album);
         cmd.Parameters.AddWithValue("$dur", entry.DurationSeconds);
         cmd.Parameters.AddWithValue("$ts", entry.ListenedAtUnix);
+        cmd.Parameters.AddWithValue("$mbRec", entry.MbidRecording ?? string.Empty);
+        cmd.Parameters.AddWithValue("$mbRel", entry.MbidRelease ?? string.Empty);
+        cmd.Parameters.AddWithValue("$mbArt", entry.MbidArtist ?? string.Empty);
         cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
@@ -880,7 +930,8 @@ public sealed class DatabaseService
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
-            SELECT id, provider, track_id, artist, title, album, duration_sec, listened_at, status, error_message, attempts
+            SELECT id, provider, track_id, artist, title, album, duration_sec, listened_at, status, error_message, attempts,
+                   mbid_recording, mbid_release, mbid_artist
             FROM scrobble_queue
             ORDER BY id DESC
             LIMIT $lim";
@@ -888,6 +939,9 @@ public sealed class DatabaseService
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
+            var mbRec = r.IsDBNull(11) ? null : r.GetString(11);
+            var mbRel = r.IsDBNull(12) ? null : r.GetString(12);
+            var mbArt = r.IsDBNull(13) ? null : r.GetString(13);
             list.Add(new ScrobbleQueueEntry
             {
                 Id = r.GetInt64(0),
@@ -900,7 +954,10 @@ public sealed class DatabaseService
                 ListenedAtUnix = r.GetInt64(7),
                 Status = r.GetString(8),
                 ErrorMessage = r.IsDBNull(9) ? null : r.GetString(9),
-                Attempts = r.GetInt32(10)
+                Attempts = r.GetInt32(10),
+                MbidRecording = string.IsNullOrWhiteSpace(mbRec) ? null : mbRec,
+                MbidRelease = string.IsNullOrWhiteSpace(mbRel) ? null : mbRel,
+                MbidArtist = string.IsNullOrWhiteSpace(mbArt) ? null : mbArt
             });
         }
         return list;
@@ -912,13 +969,17 @@ public sealed class DatabaseService
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
-            SELECT id, provider, track_id, artist, title, album, duration_sec, listened_at, status, error_message, attempts
+            SELECT id, provider, track_id, artist, title, album, duration_sec, listened_at, status, error_message, attempts,
+                   mbid_recording, mbid_release, mbid_artist
             FROM scrobble_queue
             WHERE status != 'sent'
             ORDER BY id ASC";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
+            var mbRec = r.IsDBNull(11) ? null : r.GetString(11);
+            var mbRel = r.IsDBNull(12) ? null : r.GetString(12);
+            var mbArt = r.IsDBNull(13) ? null : r.GetString(13);
             list.Add(new ScrobbleQueueEntry
             {
                 Id = r.GetInt64(0),
@@ -931,9 +992,359 @@ public sealed class DatabaseService
                 ListenedAtUnix = r.GetInt64(7),
                 Status = r.GetString(8),
                 ErrorMessage = r.IsDBNull(9) ? null : r.GetString(9),
-                Attempts = r.GetInt32(10)
+                Attempts = r.GetInt32(10),
+                MbidRecording = string.IsNullOrWhiteSpace(mbRec) ? null : mbRec,
+                MbidRelease = string.IsNullOrWhiteSpace(mbRel) ? null : mbRel,
+                MbidArtist = string.IsNullOrWhiteSpace(mbArt) ? null : mbArt
             });
         }
         return list;
+    }
+
+    private sealed class LocalImportTrack
+    {
+        public long Id { get; init; }
+        public string FullPathNorm { get; init; } = string.Empty;
+        public string FileNameNorm { get; init; } = string.Empty;
+        public long FileSize { get; init; }
+        public string TitleNorm { get; init; } = string.Empty;
+        public string ArtistNorm { get; init; } = string.Empty;
+        public string AlbumNorm { get; init; } = string.Empty;
+        public int PlayCount { get; init; }
+        public string? LastPlayedAt { get; init; }
+        public long LastPlayedMs { get; init; }
+    }
+
+    private static string NormalizeClementinePath(object? rawValue, string? dirPath)
+    {
+        string text;
+        if (rawValue is byte[] bytes)
+        {
+            text = Encoding.UTF8.GetString(bytes);
+        }
+        else if (rawValue is null || rawValue is DBNull)
+        {
+            return string.Empty;
+        }
+        else
+        {
+            text = rawValue.ToString() ?? string.Empty;
+        }
+
+        text = text.Trim();
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+
+        if (text.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            text = text[7..];
+            if (text.StartsWith("localhost/", StringComparison.OrdinalIgnoreCase))
+            {
+                text = text["localhost".Length..];
+            }
+            if (Regex.IsMatch(text, @"^/[A-Za-z]:/"))
+            {
+                text = text[1..];
+            }
+            try
+            {
+                text = Uri.UnescapeDataString(text);
+            }
+            catch
+            {
+                // Keep raw value if percent-encoding is malformed
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(dirPath) &&
+                 !text.StartsWith('/') &&
+                 !Regex.IsMatch(text, @"^[A-Za-z]:[\\/]"))
+        {
+            var cleanDir = dirPath.Replace('\\', '/').TrimEnd('/');
+            text = $"{cleanDir}/{text}";
+        }
+
+        return Regex.Replace(text.Replace('\\', '/'), "/+", "/").ToLowerInvariant();
+    }
+
+    private static string NormalizeMetaText(object? rawValue)
+    {
+        if (rawValue is null || rawValue is DBNull) return string.Empty;
+        var text = rawValue.ToString()?.Trim() ?? string.Empty;
+        return Regex.Replace(text, @"\s+", " ").ToLowerInvariant();
+    }
+
+    private static void AddToBucket(Dictionary<string, List<LocalImportTrack>> map, string key, LocalImportTrack track)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (!map.TryGetValue(key, out var list))
+        {
+            list = [];
+            map[key] = list;
+        }
+        list.Add(track);
+    }
+
+    public ClementineImportResult ImportClementineDatabase(string clementineDbPath)
+    {
+        if (!File.Exists(clementineDbPath))
+        {
+            throw new FileNotFoundException("Selected Clementine database file was not found.", clementineDbPath);
+        }
+
+        var clemConnStr = new SqliteConnectionStringBuilder
+        {
+            DataSource = clementineDbPath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false
+        }.ToString();
+
+        using var clemConn = new SqliteConnection(clemConnStr);
+        clemConn.Open();
+
+        using (var tableCmd = clemConn.CreateCommand())
+        {
+            tableCmd.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'songs' LIMIT 1";
+            if (tableCmd.ExecuteScalar() is null)
+            {
+                throw new InvalidDataException("Selected SQLite file does not contain a Clementine 'songs' table.");
+            }
+        }
+
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var pragmaCmd = clemConn.CreateCommand())
+        {
+            pragmaCmd.CommandText = "PRAGMA table_info(songs)";
+            using var pr = pragmaCmd.ExecuteReader();
+            while (pr.Read())
+            {
+                if (!pr.IsDBNull(1)) cols.Add(pr.GetString(1));
+            }
+        }
+
+        if (!cols.Contains("playcount"))
+        {
+            throw new InvalidDataException("Selected database is missing the 'playcount' column in 'songs'.");
+        }
+
+        var hasDirectoriesTable = false;
+        using (var dirTableCmd = clemConn.CreateCommand())
+        {
+            dirTableCmd.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'directories' LIMIT 1";
+            hasDirectoriesTable = dirTableCmd.ExecuteScalar() is not null;
+        }
+
+        string? dirCol = null;
+        if (hasDirectoriesTable)
+        {
+            if (cols.Contains("directory_id")) dirCol = "directory_id";
+            else if (cols.Contains("directory")) dirCol = "directory";
+        }
+
+        var pathExpr = cols.Contains("filename")
+            ? "s.filename AS clem_path"
+            : cols.Contains("url")
+                ? "s.url AS clem_path"
+                : "'' AS clem_path";
+        var titleExpr = cols.Contains("title") ? "s.title AS title" : "'' AS title";
+        var artistExpr = cols.Contains("artist") ? "s.artist AS artist" : "'' AS artist";
+        var albumExpr = cols.Contains("album") ? "s.album AS album" : "'' AS album";
+        var sizeExpr = cols.Contains("filesize") ? "COALESCE(s.filesize, 0) AS filesize" : "0 AS filesize";
+        var lastPlayedExpr = cols.Contains("lastplayed") ? "COALESCE(s.lastplayed, -1) AS lastplayed" : "-1 AS lastplayed";
+        var dirExpr = dirCol is not null ? "d.path AS dir_path" : "NULL AS dir_path";
+        var dirJoin = dirCol is not null ? $"LEFT JOIN directories d ON d.id = s.{dirCol}" : string.Empty;
+
+        var clemEntries = new List<(string PathNorm, string? Title, string? Artist, string? Album, long Size, int PlayCount, long LastPlayedMs)>();
+        using (var clemQuery = clemConn.CreateCommand())
+        {
+            clemQuery.CommandText = $@"
+                SELECT
+                    {pathExpr},
+                    {dirExpr},
+                    {titleExpr},
+                    {artistExpr},
+                    {albumExpr},
+                    {sizeExpr},
+                    COALESCE(s.playcount, 0) AS playcount,
+                    {lastPlayedExpr}
+                FROM songs s
+                {dirJoin}
+                WHERE COALESCE(s.playcount, 0) > 0 OR COALESCE(s.lastplayed, 0) > 0";
+
+            using var cr = clemQuery.ExecuteReader();
+            while (cr.Read())
+            {
+                var playCount = cr.IsDBNull(6) ? 0 : Math.Max(0, Convert.ToInt32(cr.GetValue(6)));
+                var lastUnix = cr.IsDBNull(7) ? -1L : Convert.ToInt64(cr.GetValue(7));
+                var lastMs = lastUnix > 0 ? lastUnix * 1000L : 0L;
+                if (playCount == 0 && lastMs == 0) continue;
+
+                var dirPath = cr.IsDBNull(1) ? null : cr.GetString(1);
+                var pathNorm = NormalizeClementinePath(cr.IsDBNull(0) ? null : cr.GetValue(0), dirPath);
+                var title = cr.IsDBNull(2) ? null : cr.GetValue(2)?.ToString();
+                var artist = cr.IsDBNull(3) ? null : cr.GetValue(3)?.ToString();
+                var album = cr.IsDBNull(4) ? null : cr.GetValue(4)?.ToString();
+                var size = cr.IsDBNull(5) ? 0L : Convert.ToInt64(cr.GetValue(5));
+
+                clemEntries.Add((pathNorm, title, artist, album, size, playCount, lastMs));
+            }
+        }
+
+        var localById = new Dictionary<long, LocalImportTrack>();
+        var byFullPath = new Dictionary<string, LocalImportTrack>(StringComparer.Ordinal);
+        var byFileName = new Dictionary<string, List<LocalImportTrack>>(StringComparer.Ordinal);
+        var byFileNameSize = new Dictionary<string, List<LocalImportTrack>>(StringComparer.Ordinal);
+        var byArtistAlbumTitle = new Dictionary<string, List<LocalImportTrack>>(StringComparer.Ordinal);
+        var byArtistTitle = new Dictionary<string, List<LocalImportTrack>>(StringComparer.Ordinal);
+
+        using var conn = OpenConnection();
+        using (var localCmd = conn.CreateCommand())
+        {
+            localCmd.CommandText = "SELECT id, file_path, file_name, file_size, title, artist, album, play_count, last_played_at FROM tracks";
+            using var lr = localCmd.ExecuteReader();
+            while (lr.Read())
+            {
+                var id = lr.GetInt64(0);
+                var fullPathNorm = Regex.Replace(lr.GetString(1).Replace('\\', '/'), "/+", "/").ToLowerInvariant();
+                var fileNameNorm = lr.GetString(2).Trim().ToLowerInvariant();
+                var fileSize = lr.GetInt64(3);
+                var titleNorm = NormalizeMetaText(lr.GetValue(4));
+                var artistNorm = NormalizeMetaText(lr.GetValue(5));
+                var albumNorm = NormalizeMetaText(lr.GetValue(6));
+                var playCount = lr.GetInt32(7);
+                var lastPlayedRaw = lr.IsDBNull(8) ? null : lr.GetString(8);
+                long lastPlayedMs = 0;
+                if (!string.IsNullOrWhiteSpace(lastPlayedRaw) && DateTimeOffset.TryParse(lastPlayedRaw, out var dto))
+                {
+                    lastPlayedMs = dto.ToUnixTimeMilliseconds();
+                }
+
+                var item = new LocalImportTrack
+                {
+                    Id = id,
+                    FullPathNorm = fullPathNorm,
+                    FileNameNorm = fileNameNorm,
+                    FileSize = fileSize,
+                    TitleNorm = titleNorm,
+                    ArtistNorm = artistNorm,
+                    AlbumNorm = albumNorm,
+                    PlayCount = playCount,
+                    LastPlayedAt = lastPlayedRaw,
+                    LastPlayedMs = lastPlayedMs
+                };
+
+                localById[id] = item;
+                if (!string.IsNullOrEmpty(fullPathNorm)) byFullPath[fullPathNorm] = item;
+                AddToBucket(byFileName, fileNameNorm, item);
+                if (!string.IsNullOrEmpty(fileNameNorm) && fileSize > 0)
+                {
+                    AddToBucket(byFileNameSize, $"{fileNameNorm}|{fileSize}", item);
+                }
+                if (!string.IsNullOrEmpty(artistNorm) && !string.IsNullOrEmpty(titleNorm))
+                {
+                    AddToBucket(byArtistAlbumTitle, $"{artistNorm}|{albumNorm}|{titleNorm}", item);
+                    AddToBucket(byArtistTitle, $"{artistNorm}|{titleNorm}", item);
+                }
+            }
+        }
+
+        var mergedTargets = new Dictionary<long, (int PlayCount, long LastPlayedMs)>();
+        foreach (var entry in clemEntries)
+        {
+            var slashIdx = entry.PathNorm.LastIndexOf('/');
+            var clemFileName = slashIdx >= 0 ? entry.PathNorm[(slashIdx + 1)..] : entry.PathNorm;
+            var clemArtist = NormalizeMetaText(entry.Artist);
+            var clemAlbum = NormalizeMetaText(entry.Album);
+            var clemTitle = NormalizeMetaText(entry.Title);
+
+            LocalImportTrack? matched = null;
+
+            // 1. Exact normalized file path match
+            if (!string.IsNullOrEmpty(entry.PathNorm))
+            {
+                byFullPath.TryGetValue(entry.PathNorm, out matched);
+            }
+
+            // 2. Unique filename + file size match (handles moved folders)
+            if (matched is null && !string.IsNullOrEmpty(clemFileName) && entry.Size > 0 &&
+                byFileNameSize.TryGetValue($"{clemFileName}|{entry.Size}", out var sizeMatches) &&
+                sizeMatches.Count == 1)
+            {
+                matched = sizeMatches[0];
+            }
+
+            // 3. Unique Artist + Album + Title match
+            if (matched is null && !string.IsNullOrEmpty(clemArtist) && !string.IsNullOrEmpty(clemTitle) &&
+                byArtistAlbumTitle.TryGetValue($"{clemArtist}|{clemAlbum}|{clemTitle}", out var metaMatches) &&
+                metaMatches.Count == 1)
+            {
+                matched = metaMatches[0];
+            }
+
+            // 4. Unique Artist + Title match
+            if (matched is null && !string.IsNullOrEmpty(clemArtist) && !string.IsNullOrEmpty(clemTitle) &&
+                byArtistTitle.TryGetValue($"{clemArtist}|{clemTitle}", out var atMatches) &&
+                atMatches.Count == 1)
+            {
+                matched = atMatches[0];
+            }
+
+            // 5. Unique filename when artist or title also matches
+            if (matched is null && !string.IsNullOrEmpty(clemFileName) &&
+                byFileName.TryGetValue(clemFileName, out var fnMatches) &&
+                fnMatches.Count == 1 &&
+                ((!string.IsNullOrEmpty(clemTitle) && fnMatches[0].TitleNorm == clemTitle) ||
+                 (!string.IsNullOrEmpty(clemArtist) && fnMatches[0].ArtistNorm == clemArtist)))
+            {
+                matched = fnMatches[0];
+            }
+
+            if (matched is null) continue;
+
+            if (mergedTargets.TryGetValue(matched.Id, out var prev))
+            {
+                mergedTargets[matched.Id] = (
+                    Math.Max(prev.PlayCount, entry.PlayCount),
+                    Math.Max(prev.LastPlayedMs, entry.LastPlayedMs)
+                );
+            }
+            else
+            {
+                mergedTargets[matched.Id] = (entry.PlayCount, entry.LastPlayedMs);
+            }
+        }
+
+        int updatedTracks = 0;
+        int unchangedTracks = 0;
+        var nowIso = DateTimeOffset.UtcNow.ToString("O");
+
+        using var tx = conn.BeginTransaction();
+        foreach (var kv in mergedTargets)
+        {
+            if (!localById.TryGetValue(kv.Key, out var current)) continue;
+
+            var nextPlayCount = Math.Max(current.PlayCount, kv.Value.PlayCount);
+            var nextLastIso = kv.Value.LastPlayedMs > current.LastPlayedMs
+                ? DateTimeOffset.FromUnixTimeMilliseconds(kv.Value.LastPlayedMs).ToString("O")
+                : current.LastPlayedAt;
+
+            if (nextPlayCount != current.PlayCount || !string.Equals(nextLastIso, current.LastPlayedAt, StringComparison.Ordinal))
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE tracks SET play_count = $pc, last_played_at = $lp, updated_at = $now WHERE id = $id";
+                upd.Parameters.AddWithValue("$pc", nextPlayCount);
+                upd.Parameters.AddWithValue("$lp", (object?)nextLastIso ?? DBNull.Value);
+                upd.Parameters.AddWithValue("$now", nowIso);
+                upd.Parameters.AddWithValue("$id", kv.Key);
+                upd.ExecuteNonQuery();
+                updatedTracks++;
+            }
+            else
+            {
+                unchangedTracks++;
+            }
+        }
+        tx.Commit();
+
+        return new ClementineImportResult(clemEntries.Count, mergedTargets.Count, updatedTracks, unchangedTracks);
     }
 }

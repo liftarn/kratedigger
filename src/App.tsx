@@ -23,6 +23,7 @@ import {
 } from './lib/directoryHandles.ts';
 import type {
   AppSettings,
+  ClementineImportResult,
   LibraryStatsSummary,
   PlaylistRecord,
   ScrobbleProviderView,
@@ -416,6 +417,39 @@ export default function App() {
       await Promise.all([fetchTracks(), fetchPlaylists()]);
       notify('Local library database cleared.', 'info');
     }
+  };
+
+  const handleImportClementine = async (file: File) => {
+    const res = await fetch('/api/library/import-clementine', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const json = (await res.json()) as {
+      result?: ClementineImportResult;
+      counts?: SmartPlaylistCounts;
+      error?: string;
+    };
+    if (!res.ok || !json.result) {
+      throw new Error(json.error || 'Failed to import Clementine database.');
+    }
+    if (json.counts) {
+      setCounts(json.counts);
+    }
+    await Promise.all([fetchTracks(), fetchPlaylists()]);
+    const { matchedTracks, updatedTracks } = json.result;
+    if (matchedTracks === 0) {
+      notify(
+        'No matching tracks found. Make sure your music folder is indexed first.',
+        'info'
+      );
+    } else {
+      notify(
+        `Clementine import complete: updated ${updatedTracks} of ${matchedTracks} matched tracks (max play counts kept).`,
+        'success'
+      );
+    }
+    return json.result;
   };
 
   // Playback helpers
@@ -860,6 +894,7 @@ export default function App() {
               onUpdateSettings={handleUpdateSettings}
               onSelectFolder={handleSelectFolder}
               onScanForChanges={handleScanForChanges}
+              onImportClementine={handleImportClementine}
               onClearLibrary={handleClearLibrary}
               onRefreshScrobbling={fetchScrobbling}
               onNotify={notify}

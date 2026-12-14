@@ -1,4 +1,5 @@
 import {
+  Database,
   FolderOpen,
   Monitor,
   Moon,
@@ -6,10 +7,11 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { formatExactTimestamp } from '../lib/formatters.ts';
 import type {
   AppSettings,
+  ClementineImportResult,
   ScrobbleProviderView,
   ScrobbleQueueRecord,
   ThemeMode,
@@ -27,6 +29,7 @@ interface SettingsViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onSelectFolder: () => void;
   onScanForChanges: () => void;
+  onImportClementine: (file: File) => Promise<ClementineImportResult>;
   onClearLibrary: () => Promise<void>;
   onRefreshScrobbling: () => Promise<void>;
   onNotify: (message: string, tone?: 'info' | 'success' | 'error') => void;
@@ -43,11 +46,42 @@ export function SettingsView({
   onUpdateSettings,
   onSelectFolder,
   onScanForChanges,
+  onImportClementine,
   onClearLibrary,
   onRefreshScrobbling,
   onNotify,
 }: SettingsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [importingClementine, setImportingClementine] = useState(false);
+  const [clementineSummary, setClementineSummary] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const clementineInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleClementineFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setImportingClementine(true);
+    setClementineSummary(null);
+    try {
+      const res = await onImportClementine(file);
+      const text =
+        res.matchedTracks === 0
+          ? `Scanned ${res.clementineTracksWithPlays} Clementine play records, but no matching tracks were found in your indexed library.`
+          : `Merged Clementine DB: ${res.updatedTracks} updated, ${res.unchangedTracks} already higher or equal (${res.matchedTracks} matched tracks).`;
+      setClementineSummary({ ok: true, text });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to import Clementine database.';
+      setClementineSummary({ ok: false, text: msg });
+      onNotify(msg, 'error');
+    } finally {
+      setImportingClementine(false);
+    }
+  };
 
   return (
     <div className="flex-1 overflow-y-auto px-6 lg:px-8 py-6 space-y-6 max-w-6xl">
@@ -202,6 +236,24 @@ export function SettingsView({
             <span>Scan for Changes Now</span>
           </button>
 
+          <input
+            ref={clementineInputRef}
+            type="file"
+            accept=".db,.sqlite,.sqlite3"
+            className="hidden"
+            onChange={handleClementineFileSelected}
+          />
+          <button
+            type="button"
+            onClick={() => clementineInputRef.current?.click()}
+            disabled={scanning || importingClementine}
+            title="Import clementine.db and merge play counts using the max play count from either database"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-800 dark:text-slate-200 text-xs font-medium disabled:opacity-50 transition-colors"
+          >
+            <Database size={14} />
+            <span>{importingClementine ? 'Importing...' : 'Import Clementine DB'}</span>
+          </button>
+
           {!confirmClear ? (
             <button
               type="button"
@@ -236,6 +288,18 @@ export function SettingsView({
             </div>
           )}
         </div>
+
+        {clementineSummary && (
+          <div
+            className={`px-3.5 py-2.5 rounded-xl text-xs border ${
+              clementineSummary.ok
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20'
+            }`}
+          >
+            {clementineSummary.text}
+          </div>
+        )}
       </section>
 
       {/* Scrobbling Configuration & Queue */}

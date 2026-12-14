@@ -190,6 +190,9 @@ public sealed partial class TrackItem : ObservableObject
     public int? SampleRate { get; set; }
     public int? BitDepth { get; set; }
     public byte[]? CoverArtBytes { get; set; }
+    public string? MbidRecording { get; set; }
+    public string? MbidRelease { get; set; }
+    public string? MbidArtist { get; set; }
     public bool Missing { get; set; }
 
     [ObservableProperty] private int _indexNumber;
@@ -269,6 +272,13 @@ public sealed record SyncSummary(
     int Restored,
     int MarkedMissing,
     int Unchanged
+);
+
+public sealed record ClementineImportResult(
+    int ClementineTracksWithPlays,
+    int MatchedTracks,
+    int UpdatedTracks,
+    int UnchangedTracks
 );
 
 public sealed class ArtistStatItem
@@ -354,6 +364,9 @@ public sealed partial class ScrobbleProviderCardState : ObservableObject
     public string DisplayName { get; init; } = string.Empty;
     public bool IsListenBrainz => Kind == ScrobbleProviderKind.ListenBrainz;
     public bool IsScrobbleApi => Kind != ScrobbleProviderKind.ListenBrainz;
+    public bool IsLastFm => Kind == ScrobbleProviderKind.LastFm;
+    public bool IsLibreFm => Kind == ScrobbleProviderKind.LibreFm;
+
     public string EndpointHint => Kind switch
     {
         ScrobbleProviderKind.ListenBrainz => "api.listenbrainz.org/1/submit-listens",
@@ -371,18 +384,51 @@ public sealed partial class ScrobbleProviderCardState : ObservableObject
     [ObservableProperty] private bool _hasSavedSecret;
     [ObservableProperty] private bool _hasSavedSession;
     [ObservableProperty] private bool _hasSavedToken;
+    [ObservableProperty] private bool _hasBuiltInAppCredentials;
+    [ObservableProperty] private bool _isAuthorizing;
+    [ObservableProperty] private string _pendingAuthUrl = string.Empty;
+    [ObservableProperty] private bool _isEditingAppKey;
     [ObservableProperty] private string _statusText = string.Empty;
     [ObservableProperty] private bool _hasStatus;
     [ObservableProperty] private bool _statusSuccess;
 
+    public bool IsConnected => IsListenBrainz ? HasSavedToken : HasSavedSession;
+    public bool NotConnected => !IsConnected;
+    public string ConnectedLabel => string.IsNullOrWhiteSpace(Username) ? "Connected" : $"Connected as {Username}";
+    public bool HasReadyAppCredentials =>
+        IsLibreFm || HasBuiltInAppCredentials || (!string.IsNullOrWhiteSpace(ApiKey) && HasSavedSecret);
+    public bool ShowLastFmKeySetup => IsLastFm && (!HasReadyAppCredentials || IsEditingAppKey);
+    public bool ShowChangeKeyLink => IsLastFm && HasReadyAppCredentials && !HasBuiltInAppCredentials && !IsEditingAppKey;
+    public bool CanStartBrowserConnect => IsScrobbleApi && !IsAuthorizing && (!ShowLastFmKeySetup || (!string.IsNullOrWhiteSpace(ApiKey) && (!string.IsNullOrWhiteSpace(ApiSecret) || HasSavedSecret)));
+    public string ConnectButtonLabel => IsConnected ? $"Reconnect {DisplayName}" : $"Connect with {DisplayName}";
+
     public string SecretPlaceholder => HasSavedSecret ? "Saved (enter to replace)" : "Shared secret";
-    public string SessionPlaceholder => HasSavedSession ? "Active (enter to replace)" : "Paste session key or fetch below";
+    public string SessionPlaceholder => HasSavedSession ? "Active (enter to replace)" : "Paste session key (optional)";
     public string TokenPlaceholder => HasSavedToken ? "Saved (enter to replace)" : "Paste ListenBrainz user token";
     public bool StatusIsError => HasStatus && !StatusSuccess;
     public bool StatusIsOk => HasStatus && StatusSuccess;
 
+    partial void OnApiKeyChanged(string value) => NotifySecretPropertiesChanged();
+    partial void OnApiSecretChanged(string value) => NotifySecretPropertiesChanged();
+    partial void OnUsernameChanged(string value) => OnPropertyChanged(nameof(ConnectedLabel));
+    partial void OnIsAuthorizingChanged(bool value) => OnPropertyChanged(nameof(CanStartBrowserConnect));
+    partial void OnIsEditingAppKeyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowLastFmKeySetup));
+        OnPropertyChanged(nameof(ShowChangeKeyLink));
+        OnPropertyChanged(nameof(CanStartBrowserConnect));
+    }
+
     public void NotifySecretPropertiesChanged()
     {
+        OnPropertyChanged(nameof(IsConnected));
+        OnPropertyChanged(nameof(NotConnected));
+        OnPropertyChanged(nameof(ConnectedLabel));
+        OnPropertyChanged(nameof(HasReadyAppCredentials));
+        OnPropertyChanged(nameof(ShowLastFmKeySetup));
+        OnPropertyChanged(nameof(ShowChangeKeyLink));
+        OnPropertyChanged(nameof(CanStartBrowserConnect));
+        OnPropertyChanged(nameof(ConnectButtonLabel));
         OnPropertyChanged(nameof(SecretPlaceholder));
         OnPropertyChanged(nameof(SessionPlaceholder));
         OnPropertyChanged(nameof(TokenPlaceholder));
@@ -401,6 +447,9 @@ public sealed class ScrobbleQueueEntry
     public string Album { get; set; } = string.Empty;
     public int DurationSeconds { get; set; }
     public long ListenedAtUnix { get; set; }
+    public string? MbidRecording { get; set; }
+    public string? MbidRelease { get; set; }
+    public string? MbidArtist { get; set; }
     public string Status { get; set; } = "pending";
     public string? ErrorMessage { get; set; }
     public int Attempts { get; set; }

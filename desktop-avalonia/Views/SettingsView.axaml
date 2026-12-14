@@ -140,7 +140,7 @@
             </StackPanel>
           </Border>
 
-          <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+          <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
             <Button Grid.Column="0"
                     Classes="btn-primary"
                     Margin="0,0,10,0"
@@ -153,6 +153,7 @@
 
             <Button Grid.Column="1"
                     Classes="btn-secondary"
+                    Margin="0,0,10,0"
                     Command="{Binding ScanFolderCommand}"
                     IsEnabled="{Binding HasIndexedDirectory}">
               <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -161,7 +162,18 @@
               </StackPanel>
             </Button>
 
-            <Panel Grid.Column="3" VerticalAlignment="Center">
+            <Button Grid.Column="2"
+                    Classes="btn-secondary"
+                    IsEnabled="{Binding !IsImportingClementine}"
+                    ToolTip.Tip="Import clementine.db and merge play counts using the max play count from either database"
+                    Click="OnImportClementineClicked">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <PathIcon Width="14" Height="14" Data="M12,3C7.58,3 4,4.79 4,7C4,9.21 7.58,11 12,11C16.42,11 20,9.21 20,7C20,4.79 16.42,3 12,3M4,9V12C4,14.21 7.58,16 12,16C16.42,16 20,14.21 20,12V9C20,11.21 16.42,13 12,13C7.58,13 4,11.21 4,9M4,14V17C4,19.21 7.58,21 12,21C16.42,21 20,19.21 20,17V14C20,16.21 16.42,18 12,18C7.58,18 4,16.21 4,14Z" />
+                <TextBlock Text="Import Clementine DB" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
+            <Panel Grid.Column="4" VerticalAlignment="Center">
               <Button IsVisible="{Binding !ConfirmClearLibrary}"
                       Classes="btn-danger-ghost"
                       Command="{Binding RequestClearLibraryCommand}">
@@ -179,6 +191,25 @@
               </StackPanel>
             </Panel>
           </Grid>
+
+          <Border IsVisible="{Binding ClementineImportOk}"
+                  Background="{DynamicResource StatusOkBgBrush}"
+                  CornerRadius="10"
+                  Padding="12,8">
+            <TextBlock Text="{Binding ClementineImportStatus}"
+                       FontSize="12"
+                       Foreground="{DynamicResource StatusOkFgBrush}"
+                       TextWrapping="Wrap" />
+          </Border>
+          <Border IsVisible="{Binding ClementineImportError}"
+                  Background="{DynamicResource StatusErrBgBrush}"
+                  CornerRadius="10"
+                  Padding="12,8">
+            <TextBlock Text="{Binding ClementineImportStatus}"
+                       FontSize="12"
+                       Foreground="{DynamicResource StatusErrFgBrush}"
+                       TextWrapping="Wrap" />
+          </Border>
         </StackPanel>
       </Border>
 
@@ -222,57 +253,233 @@
                                   Click="OnToggleProviderClicked" />
                   </Grid>
 
-                  <!-- Username -->
-                  <StackPanel Spacing="4">
-                    <TextBlock Text="Username" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
-                    <TextBox Classes="krate-input" Text="{Binding Username}" Watermark="Account username" />
-                  </StackPanel>
+                  <!-- Connected Badge -->
+                  <Border IsVisible="{Binding IsConnected}"
+                          Background="{DynamicResource StatusOkBgBrush}"
+                          CornerRadius="8"
+                          Padding="10,7">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0"
+                                 Text="{Binding ConnectedLabel}"
+                                 FontSize="12"
+                                 FontWeight="SemiBold"
+                                 Foreground="{DynamicResource StatusOkFgBrush}"
+                                 VerticalAlignment="Center"
+                                 TextTrimming="CharacterEllipsis" />
+                      <Button Grid.Column="1"
+                              Classes="btn-danger-ghost"
+                              Padding="6,2"
+                              Content="Disconnect"
+                              Tag="{Binding}"
+                              Click="OnDisconnectProviderClicked" />
+                    </Grid>
+                  </Border>
 
                   <!-- ListenBrainz Fields -->
-                  <StackPanel IsVisible="{Binding IsListenBrainz}" Spacing="4">
-                    <TextBlock Text="User Token" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
-                    <TextBox Classes="krate-input"
-                             PasswordChar="•"
-                             Text="{Binding UserToken}"
-                             Watermark="{Binding TokenPlaceholder}" />
+                  <StackPanel IsVisible="{Binding IsListenBrainz}" Spacing="10">
+                    <StackPanel Spacing="4">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="User Token" FontSize="11.5"
+                                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Classes="icon-btn"
+                                Padding="4,2"
+                                Click="OnOpenListenBrainzTokenPageClicked">
+                          <TextBlock Text="Get Token ↗" FontSize="11" Foreground="{DynamicResource AccentTextBrush}" />
+                        </Button>
+                      </Grid>
+                      <TextBox Classes="krate-input"
+                               PasswordChar="•"
+                               Text="{Binding UserToken}"
+                               Watermark="{Binding TokenPlaceholder}" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Username (optional — auto-detected)" FontSize="11.5"
+                                 Foreground="{DynamicResource TextMutedBrush}" />
+                      <TextBox Classes="krate-input" Text="{Binding Username}" Watermark="Auto-detected on Test" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,*">
+                      <Button Grid.Column="0"
+                              Classes="btn-primary"
+                              HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Center"
+                              Margin="0,0,5,0"
+                              Content="Save"
+                              Tag="{Binding}"
+                              Click="OnSaveProviderClicked" />
+                      <Button Grid.Column="1"
+                              Classes="btn-secondary"
+                              HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Center"
+                              Margin="5,0,0,0"
+                              Content="Test"
+                              Tag="{Binding}"
+                              Click="OnTestProviderClicked" />
+                    </Grid>
                   </StackPanel>
 
-                  <!-- Last.fm / Libre.fm Fields -->
+                  <!-- Last.fm / Libre.fm Guided Browser Connect -->
                   <StackPanel IsVisible="{Binding IsScrobbleApi}" Spacing="10">
-                    <StackPanel Spacing="4">
-                      <TextBlock Text="API Key" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
-                      <TextBox Classes="krate-input" Text="{Binding ApiKey}" Watermark="Application API key" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                      <TextBlock Text="API Secret" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
-                      <TextBox Classes="krate-input"
-                               PasswordChar="•"
-                               Text="{Binding ApiSecret}"
-                               Watermark="{Binding SecretPlaceholder}" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                      <TextBlock Text="Session Key" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
-                      <TextBox Classes="krate-input"
-                               PasswordChar="•"
-                               Text="{Binding SessionKey}"
-                               Watermark="{Binding SessionPlaceholder}" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                      <TextBlock Text="Authorize Session (Account Password)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
-                      <Grid ColumnDefinitions="*,Auto">
-                        <TextBox Grid.Column="0"
-                                 Classes="krate-input"
-                                 Margin="0,0,8,0"
+                    <!-- Libre.fm Zero-Config Info -->
+                    <TextBlock IsVisible="{Binding IsLibreFm}"
+                               Text="No API key setup needed. Click below to sign in and authorize Kratedigger in your browser."
+                               FontSize="12"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               TextWrapping="Wrap" />
+
+                    <!-- Last.fm Guided App Key Setup (shown until saved or when changing key) -->
+                    <Border IsVisible="{Binding ShowLastFmKeySetup}"
+                            Background="{DynamicResource ElevatedBgBrush}"
+                            BorderBrush="{DynamicResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12">
+                      <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Grid.Column="0"
+                                     Text="One-time Last.fm API Key"
+                                     FontSize="12"
+                                     FontWeight="SemiBold"
+                                     VerticalAlignment="Center" />
+                          <Button Grid.Column="1"
+                                  Classes="btn-secondary"
+                                  Padding="8,4"
+                                  Click="OnOpenLastFmKeyPageClicked">
+                            <TextBlock Text="Create Free Key ↗" FontSize="11" />
+                          </Button>
+                        </Grid>
+                        <TextBlock Text="Only an Application Name is required on Last.fm (leave Callback URL blank), then paste your API Key and Shared Secret once."
+                                   FontSize="11"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextWrapping="Wrap" />
+                        <TextBox Classes="krate-input" Text="{Binding ApiKey}" Watermark="Last.fm API Key" />
+                        <TextBox Classes="krate-input"
                                  PasswordChar="•"
-                                 Text="{Binding AuthPassword}"
-                                 Watermark="Password (not saved)" />
-                        <Button Grid.Column="1"
-                                Classes="btn-secondary"
-                                Content="Authorize"
+                                 Text="{Binding ApiSecret}"
+                                 Watermark="{Binding SecretPlaceholder}" />
+                      </StackPanel>
+                    </Border>
+
+                    <!-- Primary Browser Connect Button -->
+                    <Button IsVisible="{Binding !IsAuthorizing}"
+                            Classes="btn-primary"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Center"
+                            Padding="14,10"
+                            IsEnabled="{Binding CanStartBrowserConnect}"
+                            Content="{Binding ConnectButtonLabel}"
+                            Tag="{Binding}"
+                            Click="OnConnectProviderClicked" />
+
+                    <!-- Waiting for Browser Approval -->
+                    <Border IsVisible="{Binding IsAuthorizing}"
+                            Background="{DynamicResource ElevatedBgBrush}"
+                            BorderBrush="#4D6366F1"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12">
+                      <StackPanel Spacing="8">
+                        <TextBlock Text="Waiting for browser approval... Click 'Yes, allow access' on the opened page."
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap" />
+                        <Grid ColumnDefinitions="*,*">
+                          <Button Grid.Column="0"
+                                  Classes="btn-secondary"
+                                  HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Center"
+                                  Margin="0,0,5,0"
+                                  Content="Open Page Again"
+                                  Tag="{Binding}"
+                                  Click="OnReopenAuthUrlClicked" />
+                          <Button Grid.Column="1"
+                                  Classes="btn-danger-ghost"
+                                  HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Center"
+                                  Margin="5,0,0,0"
+                                  Content="Cancel"
+                                  Tag="{Binding}"
+                                  Click="OnCancelConnectClicked" />
+                        </Grid>
+                      </StackPanel>
+                    </Border>
+
+                    <!-- Secondary Actions (Test / Change API Key) -->
+                    <Grid ColumnDefinitions="*,Auto">
+                      <Button Grid.Column="0"
+                              IsVisible="{Binding IsConnected}"
+                              Classes="btn-secondary"
+                              HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Center"
+                              Content="Test Connection"
+                              Tag="{Binding}"
+                              Click="OnTestProviderClicked" />
+                      <Button Grid.Column="1"
+                              IsVisible="{Binding ShowChangeKeyLink}"
+                              Classes="icon-btn"
+                              Padding="8,6"
+                              Margin="6,0,0,0"
+                              Tag="{Binding}"
+                              Click="OnEditAppKeyClicked">
+                        <TextBlock Text="Change API Key" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      </Button>
+                    </Grid>
+
+                    <!-- Advanced / Manual Credentials Expander -->
+                    <Expander Header="Advanced &amp; manual options"
+                              FontSize="12"
+                              Foreground="{DynamicResource TextMutedBrush}"
+                              HorizontalAlignment="Stretch"
+                              Padding="0,4,0,0">
+                      <StackPanel Spacing="8" Margin="0,8,0,0">
+                        <StackPanel Spacing="3">
+                          <TextBlock Text="Username" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                          <TextBox Classes="krate-input" Text="{Binding Username}" Watermark="Account username" />
+                        </StackPanel>
+                        <StackPanel Spacing="3">
+                          <TextBlock Text="API Key" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                          <TextBox Classes="krate-input" Text="{Binding ApiKey}" Watermark="Application API key" />
+                        </StackPanel>
+                        <StackPanel Spacing="3">
+                          <TextBlock Text="API Secret" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                          <TextBox Classes="krate-input"
+                                   PasswordChar="•"
+                                   Text="{Binding ApiSecret}"
+                                   Watermark="{Binding SecretPlaceholder}" />
+                        </StackPanel>
+                        <StackPanel Spacing="3">
+                          <TextBlock Text="Manual Session Key" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                          <TextBox Classes="krate-input"
+                                   PasswordChar="•"
+                                   Text="{Binding SessionKey}"
+                                   Watermark="{Binding SessionPlaceholder}" />
+                        </StackPanel>
+                        <StackPanel Spacing="3">
+                          <TextBlock Text="Legacy Password Sign-In" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                          <Grid ColumnDefinitions="*,Auto">
+                            <TextBox Grid.Column="0"
+                                     Classes="krate-input"
+                                     Margin="0,0,8,0"
+                                     PasswordChar="•"
+                                     Text="{Binding AuthPassword}"
+                                     Watermark="Password (not saved)" />
+                            <Button Grid.Column="1"
+                                    Classes="btn-secondary"
+                                    Content="Authorize"
+                                    Tag="{Binding}"
+                                    Click="OnAuthorizeProviderClicked" />
+                          </Grid>
+                        </StackPanel>
+                        <Button Classes="btn-secondary"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Center"
+                                Content="Save Manual Changes"
                                 Tag="{Binding}"
-                                Click="OnAuthorizeProviderClicked" />
-                      </Grid>
-                    </StackPanel>
+                                Click="OnSaveProviderClicked" />
+                      </StackPanel>
+                    </Expander>
                   </StackPanel>
 
                   <!-- Inline Status Banner -->
@@ -294,26 +501,6 @@
                                Foreground="{DynamicResource StatusErrFgBrush}"
                                TextWrapping="Wrap" />
                   </Border>
-
-                  <!-- Card Actions -->
-                  <Grid ColumnDefinitions="*,*">
-                    <Button Grid.Column="0"
-                            Classes="btn-primary"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Center"
-                            Margin="0,0,5,0"
-                            Content="Save"
-                            Tag="{Binding}"
-                            Click="OnSaveProviderClicked" />
-                    <Button Grid.Column="1"
-                            Classes="btn-secondary"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Center"
-                            Margin="5,0,0,0"
-                            Content="Test"
-                            Tag="{Binding}"
-                            Click="OnTestProviderClicked" />
-                  </Grid>
                 </StackPanel>
               </Border>
             </DataTemplate>

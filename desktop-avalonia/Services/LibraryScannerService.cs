@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using KrateDigger.Models;
@@ -13,6 +15,29 @@ public sealed class LibraryScannerService : IDisposable
     {
         ".mp3", ".flac", ".ogg", ".wav"
     };
+
+    private static readonly Regex UuidRegex = new(
+        @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        RegexOptions.Compiled);
+
+    private static string? ExtractSingleMbid(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var m = UuidRegex.Match(raw);
+        return m.Success ? m.Value.ToLowerInvariant() : null;
+    }
+
+    private static string? ExtractMultiMbids(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var matches = UuidRegex.Matches(raw);
+        if (matches.Count == 0) return null;
+        var distinct = matches
+            .Select(m => m.Value.ToLowerInvariant())
+            .Distinct()
+            .ToArray();
+        return distinct.Length > 0 ? string.Join(";", distinct) : null;
+    }
 
     private readonly DatabaseService _db;
     private readonly SemaphoreSlim _scanLock = new(1, 1);
@@ -135,6 +160,9 @@ public sealed class LibraryScannerService : IDisposable
         int? sampleRate = null;
         int? bitDepth = null;
         byte[]? coverArt = null;
+        string? mbidRecording = null;
+        string? mbidRelease = null;
+        string? mbidArtist = null;
 
         try
         {
@@ -152,6 +180,10 @@ public sealed class LibraryScannerService : IDisposable
             {
                 coverArt = tagFile.Tag.Pictures[0].Data.Data;
             }
+
+            mbidRecording = ExtractSingleMbid(tagFile.Tag.MusicBrainzTrackId);
+            mbidRelease = ExtractSingleMbid(tagFile.Tag.MusicBrainzReleaseId);
+            mbidArtist = ExtractMultiMbids(tagFile.Tag.MusicBrainzArtistId);
         }
         catch
         {
@@ -172,7 +204,10 @@ public sealed class LibraryScannerService : IDisposable
             Format = format,
             SampleRate = sampleRate,
             BitDepth = bitDepth,
-            CoverArtBytes = coverArt
+            CoverArtBytes = coverArt,
+            MbidRecording = mbidRecording,
+            MbidRelease = mbidRelease,
+            MbidArtist = mbidArtist
         };
     }
 

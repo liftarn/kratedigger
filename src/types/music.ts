@@ -31,6 +31,9 @@ export interface TrackRecord {
   is_liked: boolean;
   play_count: number;
   last_played_at: string | null;
+  mbid_recording?: string | null;
+  mbid_release?: string | null;
+  mbid_artist?: string | null;
   indexed_at: string;
   updated_at: string;
   missing: boolean;
@@ -53,6 +56,9 @@ export interface TrackUpsertInput {
   bit_depth?: number | null;
   bitrate?: number | null;
   cover_data_url?: string | null;
+  mbid_recording?: string | null;
+  mbid_release?: string | null;
+  mbid_artist?: string | null;
 }
 
 export interface TrackFingerprint {
@@ -131,6 +137,8 @@ export interface ScrobbleProviderView {
   api_key: string;
   has_api_secret: boolean;
   api_secret_masked: string;
+  has_app_credentials: boolean;
+  has_built_in_credentials: boolean;
   has_session_key: boolean;
   session_key_masked: string;
   has_user_token: boolean;
@@ -147,6 +155,9 @@ export interface ScrobbleQueueRecord {
   album: string;
   duration_sec: number;
   listened_at: number;
+  mbid_recording?: string | null;
+  mbid_release?: string | null;
+  mbid_artist?: string | null;
   status: 'pending' | 'sent' | 'failed';
   error_message: string | null;
   attempts: number;
@@ -160,3 +171,11 @@ export interface AppSettings {
   scan_on_startup: boolean;
   last_indexed_at: string;
 }
+
+export interface ClementineImportResult {
+  clementineTracksWithPlays: number;
+  matchedTracks: number;
+  updatedTracks: number;
+  unchangedTracks: number;
+}
+

@@ -31,6 +31,10 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\Assets\kratedigger.ico
 UninstallDisplayIcon={app}\KrateDigger.exe
+#ifdef UseSignTool
+SignTool=krate
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
