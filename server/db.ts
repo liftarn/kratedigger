@@ -1119,9 +1119,32 @@ export function importClementineDatabase(clementineDbPath: string): ClementineIm
     );
 
     let dirCol: string | null = null;
+    let dirKeyCol: string | null = null;
+    let dirPathCol: string | null = null;
     if (hasDirectoriesTable) {
       if (cols.has('directory_id')) dirCol = 'directory_id';
       else if (cols.has('directory')) dirCol = 'directory';
+
+      if (dirCol) {
+        const dirColRows = clemDb
+          .prepare('PRAGMA table_info(directories)')
+          .all() as Array<{ name?: string }>;
+        const dirCols = new Set(dirColRows.map((c) => String(c.name ?? '').toLowerCase()));
+
+        dirPathCol = dirCols.has('path') ? 'path' : dirCols.has('url') ? 'url' : null;
+        if (dirPathCol) {
+          if (dirCols.has('id')) dirKeyCol = 'id';
+          else if (dirCols.has('directory_id')) dirKeyCol = 'directory_id';
+          else {
+            try {
+              clemDb.prepare('SELECT rowid FROM directories LIMIT 0').all();
+              dirKeyCol = 'rowid';
+            } catch {
+              dirKeyCol = null;
+            }
+          }
+        }
+      }
     }
 
     const pathExpr = cols.has('filename')
@@ -1136,8 +1159,9 @@ export function importClementineDatabase(clementineDbPath: string): ClementineIm
     const lastPlayedExpr = cols.has('lastplayed')
       ? 'COALESCE(s.lastplayed, -1) AS lastplayed'
       : '-1 AS lastplayed';
-    const dirExpr = dirCol ? 'd.path AS dir_path' : 'NULL AS dir_path';
-    const dirJoin = dirCol ? `LEFT JOIN directories d ON d.id = s.${dirCol}` : '';
+    const useDirJoin = Boolean(dirCol && dirKeyCol && dirPathCol);
+    const dirExpr = useDirJoin ? `d.${dirPathCol} AS dir_path` : 'NULL AS dir_path';
+    const dirJoin = useDirJoin ? `LEFT JOIN directories d ON d.${dirKeyCol} = s.${dirCol}` : '';
 
     const clemRows = clemDb
       .prepare(

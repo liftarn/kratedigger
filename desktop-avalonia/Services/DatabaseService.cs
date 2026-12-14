@@ -1133,10 +1133,52 @@ public sealed class DatabaseService
         }
 
         string? dirCol = null;
+        string? dirKeyCol = null;
+        string? dirPathCol = null;
         if (hasDirectoriesTable)
         {
             if (cols.Contains("directory_id")) dirCol = "directory_id";
             else if (cols.Contains("directory")) dirCol = "directory";
+
+            if (dirCol is not null)
+            {
+                var dirCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var dirPragma = clemConn.CreateCommand())
+                {
+                    dirPragma.CommandText = "PRAGMA table_info(directories)";
+                    using var dr = dirPragma.ExecuteReader();
+                    while (dr.Read())
+                    {
+                        if (!dr.IsDBNull(1)) dirCols.Add(dr.GetString(1));
+                    }
+                }
+
+                dirPathCol = dirCols.Contains("path")
+                    ? "path"
+                    : dirCols.Contains("url")
+                        ? "url"
+                        : null;
+
+                if (dirPathCol is not null)
+                {
+                    if (dirCols.Contains("id")) dirKeyCol = "id";
+                    else if (dirCols.Contains("directory_id")) dirKeyCol = "directory_id";
+                    else
+                    {
+                        try
+                        {
+                            using var rowidCmd = clemConn.CreateCommand();
+                            rowidCmd.CommandText = "SELECT rowid FROM directories LIMIT 0";
+                            rowidCmd.ExecuteNonQuery();
+                            dirKeyCol = "rowid";
+                        }
+                        catch
+                        {
+                            dirKeyCol = null;
+                        }
+                    }
+                }
+            }
         }
 
         var pathExpr = cols.Contains("filename")
@@ -1149,8 +1191,9 @@ public sealed class DatabaseService
         var albumExpr = cols.Contains("album") ? "s.album AS album" : "'' AS album";
         var sizeExpr = cols.Contains("filesize") ? "COALESCE(s.filesize, 0) AS filesize" : "0 AS filesize";
         var lastPlayedExpr = cols.Contains("lastplayed") ? "COALESCE(s.lastplayed, -1) AS lastplayed" : "-1 AS lastplayed";
-        var dirExpr = dirCol is not null ? "d.path AS dir_path" : "NULL AS dir_path";
-        var dirJoin = dirCol is not null ? $"LEFT JOIN directories d ON d.id = s.{dirCol}" : string.Empty;
+        var useDirJoin = dirCol is not null && dirKeyCol is not null && dirPathCol is not null;
+        var dirExpr = useDirJoin ? $"d.{dirPathCol} AS dir_path" : "NULL AS dir_path";
+        var dirJoin = useDirJoin ? $"LEFT JOIN directories d ON d.{dirKeyCol} = s.{dirCol}" : string.Empty;
 
         var clemEntries = new List<(string PathNorm, string? Title, string? Artist, string? Album, long Size, int PlayCount, long LastPlayedMs)>();
         using (var clemQuery = clemConn.CreateCommand())
@@ -1177,7 +1220,14 @@ public sealed class DatabaseService
                 var lastMs = lastUnix > 0 ? lastUnix * 1000L : 0L;
                 if (playCount == 0 && lastMs == 0) continue;
 
-                var dirPath = cr.IsDBNull(1) ? null : cr.GetString(1);
+                string? dirPath = null;
+                if (!cr.IsDBNull(1))
+                {
+                    var rawDir = cr.GetValue(1);
+                    dirPath = rawDir is byte[] dirBytes
+                        ? Encoding.UTF8.GetString(dirBytes)
+                        : rawDir?.ToString();
+                }
                 var pathNorm = NormalizeClementinePath(cr.IsDBNull(0) ? null : cr.GetValue(0), dirPath);
                 var title = cr.IsDBNull(2) ? null : cr.GetValue(2)?.ToString();
                 var artist = cr.IsDBNull(3) ? null : cr.GetValue(3)?.ToString();
