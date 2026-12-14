@@ -22,6 +22,7 @@ import {
   formatTotalDuration,
 } from '../lib/formatters.ts';
 import type {
+  AudioFormat,
   PlaylistRecord,
   SmartPlaylistKey,
   TrackRecord,
@@ -44,6 +45,9 @@ interface TrackLibraryViewProps {
   smartKey?: SmartPlaylistKey;
   playlist?: PlaylistRecord | null;
   tracks: TrackRecord[];
+  totalCount?: number;
+  totalDurationSec?: number;
+  libraryFormats?: AudioFormat[];
   loading: boolean;
   indexedDirectoryName: string;
   lastIndexedAt: string;
@@ -66,6 +70,7 @@ interface TrackLibraryViewProps {
   onResumeSavedFolder: () => void;
   onAddTrackToPlaylist: (playlistId: number, trackId: number) => void;
   onRemoveTrackFromPlaylist: (playlistId: number, trackId: number) => void;
+  onLoadMore?: () => void;
 }
 
 function getHeaderMeta(
@@ -80,7 +85,7 @@ function getHeaderMeta(
           kicker: 'Smart Playlist · Live Query',
           title: 'Never Played',
           description:
-            'A random selection of 20 unplayed tracks — listened tracks are replaced with new ones automatically.',
+            'A random selection of 20 unplayed tracks — finished tracks are replaced with new ones automatically.',
           seed: 'smart-never-played',
         };
       case 'forgotten':
@@ -96,7 +101,7 @@ function getHeaderMeta(
           kicker: 'Smart Playlist · Live Query',
           title: 'Recently Played',
           description:
-            'Your most recent listening activity ordered newest-first from the local database.',
+            'Up to 20 of your most recently played tracks ordered newest-first from the local database.',
           seed: 'smart-recently-played',
         };
       case 'loved':
@@ -130,6 +135,9 @@ export function TrackLibraryView({
   smartKey,
   playlist,
   tracks,
+  totalCount,
+  totalDurationSec,
+  libraryFormats,
   loading,
   indexedDirectoryName,
   lastIndexedAt,
@@ -152,12 +160,23 @@ export function TrackLibraryView({
   onResumeSavedFolder,
   onAddTrackToPlaylist,
   onRemoveTrackFromPlaylist,
+  onLoadMore,
 }: TrackLibraryViewProps) {
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<number | null>(null);
 
   const meta = getHeaderMeta(viewKind, smartKey, playlist);
-  const totalDuration = tracks.reduce((acc, t) => acc + (t.duration_sec || 0), 0);
-  const formatSet = Array.from(new Set(tracks.map((t) => t.format)));
+  const effectiveTotalCount =
+    viewKind === 'library' && typeof totalCount === 'number' ? totalCount : tracks.length;
+  const totalDuration =
+    viewKind === 'library' && typeof totalDurationSec === 'number'
+      ? totalDurationSec
+      : tracks.reduce((acc, t) => acc + (t.duration_sec || 0), 0);
+  const formatSet =
+    viewKind === 'library' && libraryFormats && libraryFormats.length > 0
+      ? libraryFormats
+      : Array.from(new Set(tracks.map((t) => t.format)));
+  const hasMoreTracks = viewKind === 'library' && tracks.length < effectiveTotalCount;
+  const remainingTracks = Math.max(0, effectiveTotalCount - tracks.length);
 
   const renderSortIcon = (col: SortColumn) => {
     if (sortColumn !== col) return null;
@@ -201,7 +220,9 @@ export function TrackLibraryView({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">
-                  {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'},{' '}
+                  {effectiveTotalCount.toLocaleString()}{' '}
+                  {effectiveTotalCount === 1 ? 'track' : 'tracks'}
+                  {hasMoreTracks ? ` (showing ${tracks.length.toLocaleString()})` : ''},{' '}
                   {formatTotalDuration(totalDuration)}
                 </span>
                 {formatSet.length > 0 && (
@@ -597,6 +618,24 @@ export function TrackLibraryView({
                 })}
               </tbody>
             </table>
+
+            {viewKind === 'library' && effectiveTotalCount > 0 && (
+              <div className="mt-4 pt-3 border-t border-slate-200/70 dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Showing {tracks.length.toLocaleString()} of{' '}
+                  {effectiveTotalCount.toLocaleString()} tracks
+                </span>
+                {hasMoreTracks && onLoadMore && (
+                  <button
+                    type="button"
+                    onClick={onLoadMore}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-200 text-slate-800 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Load {Math.min(200, remainingTracks).toLocaleString()} more
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

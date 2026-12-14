@@ -11,6 +11,7 @@ import {
   clearLibrary,
   createPlaylist,
   deletePlaylist,
+  finalizeNeverPlayedSelection,
   getLibraryStats,
   getPlaylists,
   getScrobbleProvidersView,
@@ -159,10 +160,39 @@ async function startServer() {
     const q = typeof req.query.q === 'string' ? req.query.q : undefined;
     const sort = typeof req.query.sort === 'string' ? req.query.sort : undefined;
     const dir = typeof req.query.dir === 'string' ? req.query.dir : undefined;
+    const limit =
+      typeof req.query.limit === 'string' && req.query.limit !== ''
+        ? Number(req.query.limit)
+        : undefined;
+    const preserveNeverPlayedId =
+      typeof req.query.preserveNeverPlayedId === 'string' &&
+      req.query.preserveNeverPlayedId !== ''
+        ? Number(req.query.preserveNeverPlayedId)
+        : undefined;
 
-    const tracks = getTracks({ view, playlistId, format, q, sort, dir });
-    const counts = getSmartCounts();
-    res.json({ tracks, counts });
+    const result = getTracks({
+      view,
+      playlistId,
+      format,
+      q,
+      sort,
+      dir,
+      limit,
+      preserveNeverPlayedId,
+    });
+    const counts = getSmartCounts(preserveNeverPlayedId);
+    res.json({
+      tracks: result.tracks,
+      totalCount: result.totalCount,
+      totalDurationSec: result.totalDurationSec,
+      formats: result.formats,
+      counts,
+    });
+  });
+
+  app.post('/api/smart/never-played/sync', (_req, res) => {
+    const counts = finalizeNeverPlayedSelection();
+    res.json({ ok: true, counts });
   });
 
   app.post('/api/tracks/:id/like', async (req, res) => {
@@ -189,11 +219,13 @@ async function startServer() {
     const body = (req.body ?? {}) as {
       durationListenedSec?: unknown;
       scrobble?: unknown;
+      deferNeverPlayedRemoval?: unknown;
     };
     const durationListenedSec =
       typeof body.durationListenedSec === 'number' ? body.durationListenedSec : 0;
+    const deferNeverPlayedRemoval = Boolean(body.deferNeverPlayedRemoval);
 
-    const updated = recordTrackPlay(id, durationListenedSec);
+    const updated = recordTrackPlay(id, durationListenedSec, deferNeverPlayedRemoval);
     if (!updated) {
       res.status(404).json({ error: 'Track not found' });
       return;
@@ -219,7 +251,7 @@ async function startServer() {
 
     res.json({
       track: updated,
-      counts: getSmartCounts(),
+      counts: getSmartCounts(deferNeverPlayedRemoval ? id : undefined),
       scrobbleResults,
     });
   });

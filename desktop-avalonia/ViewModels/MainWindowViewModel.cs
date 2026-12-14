@@ -31,12 +31,19 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly ScrobblerService _scrobbler;
     private readonly Func<long, byte[]?> _coverLoader;
 
+    private const int LibraryPageSize = 200;
+
     private List<TrackItem> _playQueue = [];
     private bool _isSyncingPosition;
     private bool _suppressStartupSave;
     private bool _suppressNextDirectorySyncedToast;
     private bool _isManualOrStartupScanActive;
     private SmartPlaylistType? _activeDynamicSmartPlaylist;
+    private int _libraryLimit = LibraryPageSize;
+    private int _totalLibraryMatchingCount;
+    private double _totalLibraryMatchingDuration;
+    private string _libraryMatchingFormats = string.Empty;
+    private long _heldNeverPlayedTrackId;
     private bool _initialized;
     private bool _disposed;
     private bool _pendingBackgroundRefresh;
@@ -47,7 +54,18 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _enrichmentCts;
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _searchDebounceCts;
+    private CancellationTokenSource? _tracksLoadCts;
+    private CancellationTokenSource? _statsLoadCts;
     private readonly Dictionary<ScrobbleProviderKind, CancellationTokenSource> _authPollTokens = new();
+
+    private long? HeldNeverPlayedTrackIdOrNull
+    {
+        get
+        {
+            var id = Interlocked.Read(ref _heldNeverPlayedTrackId);
+            return id > 0 ? id : null;
+        }
+    }
 
     // Navigation & Sidebar
     [ObservableProperty] private NavDestinationKind _activeDestinationKind = NavDestinationKind.Library;
@@ -164,6 +182,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     // Library State Booleans
     public bool HasTracks => Tracks.Count > 0;
+    public bool HasMoreLibraryTracks => ActiveDestinationKind == NavDestinationKind.Library && Tracks.Count < _totalLibraryMatchingCount;
+    public string LibraryFooterSummary =>
+        ActiveDestinationKind == NavDestinationKind.Library && _totalLibraryMatchingCount > 0
+            ? $"Showing {Tracks.Count:N0} of {_totalLibraryMatchingCount:N0} tracks"
+            : string.Empty;
+    public string LoadMoreLibraryButtonLabel =>
+        $"Load {Math.Min(LibraryPageSize, Math.Max(0, _totalLibraryMatchingCount - Tracks.Count)):N0} more";
     public bool HasIndexedDirectory => !string.IsNullOrWhiteSpace(IndexedDirectory);
     public bool ShowEmptyNoFolder => Tracks.Count == 0 && !HasIndexedDirectory;
     public bool ShowEmptyNoMatches => Tracks.Count == 0 && HasIndexedDirectory && !IsScanning;
@@ -266,11 +291,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         _player.TrackThresholdReached += async (track, listened) =>
         {
-            _db.RecordPlay(track.Id, listened);
-            var sent = await _scrobbler.ScrobbleTrackAsync(track);
+            var wasUnplayed = track.PlayCount == 0;
+            if (wasUnplayed)
+            {
+                Interlocked.Exchange(ref _heldNeverPlayedTrackId, track.Id);
+            }
+
+            _db.RecordPlay(track.Id, listened, deferNeverPlayedRemoval: wasUnplayed);
 
             Dispatcher.UIThread.Post(() =>
             {
+                if (_disposed) return;
                 ScrobbledThisPlay = true;
                 ScrobbleProgressLabel = "Recorded";
                 RefreshCounts();
@@ -279,13 +310,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     CurrentTrack.PlayCount++;
                     CurrentTrack.LastPlayedAt = DateTimeOffset.UtcNow;
                 }
-                if (sent.Count > 0)
+                if (_activeDynamicSmartPlaylist == SmartPlaylistType.ForgottenTracks)
                 {
-                    ShowToast($"Scrobbled \"{track.Title}\" ({string.Join(", ", sent)}).", success: true);
-                }
-                if (_activeDynamicSmartPlaylist is { } dynamicPlaylist)
-                {
-                    var latestSelection = _db.GetTracks(dynamicPlaylist);
+                    var latestSelection = _db.GetTracks(SmartPlaylistType.ForgottenTracks);
                     var existingIds = new HashSet<long>(_playQueue.Select(t => t.Id));
                     var added = false;
                     foreach (var nextTrack in latestSelection)
@@ -305,13 +332,23 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 }
                 if (ActiveDestinationKind == NavDestinationKind.SmartPlaylist)
                 {
-                    RefreshTracks(incremental: true);
+                    _ = RefreshTracksAsync(incremental: true);
                 }
                 else if (ActiveDestinationKind == NavDestinationKind.Statistics)
                 {
-                    RefreshStatistics();
+                    _ = RefreshStatisticsAsync();
                 }
-                else if (ActiveDestinationKind == NavDestinationKind.Settings)
+            });
+
+            var sent = await _scrobbler.ScrobbleTrackAsync(track);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                if (sent.Count > 0)
+                {
+                    ShowToast($"Scrobbled \"{track.Title}\" ({string.Join(", ", sent)}).", success: true);
+                }
+                if (ActiveDestinationKind == NavDestinationKind.Settings)
                 {
                     RefreshScrobbleQueue();
                 }
@@ -395,6 +432,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var search = SearchQuery;
             var sortCol = SortColumn;
             var sortAsc = SortAscending;
+            var limit = _libraryLimit;
 
             var startup = await Task.Run(() =>
             {
@@ -407,9 +445,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 var queue = _db.GetScrobbleQueue(50);
                 var counts = _db.GetSmartCounts();
                 var playlists = _db.GetPlaylists();
-                var tracks = _db.GetTracks(SmartPlaylistType.Library, search, sortCol, sortAsc);
+                var tracks = _db.GetTracks(SmartPlaylistType.Library, search, sortCol, sortAsc, limit);
+                var summary = _db.GetLibraryQuerySummary(search);
                 var pendingEnrich = _db.GetPendingEnrichmentCount();
-                return (savedTheme, musicDir, lastIndexed, scanStartup, volRaw, providers, queue, counts, playlists, tracks, pendingEnrich);
+                return (savedTheme, musicDir, lastIndexed, scanStartup, volRaw, providers, queue, counts, playlists, tracks, summary, pendingEnrich);
             });
 
             if (_disposed) return;
@@ -440,6 +479,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 _suppressStartupSave = false;
             }
+
+            _totalLibraryMatchingCount = startup.summary.TotalCount;
+            _totalLibraryMatchingDuration = startup.summary.TotalDurationSeconds;
+            _libraryMatchingFormats = startup.summary.FormatsSummary;
 
             PopulateScrobbleProviders(startup.providers, startup.queue);
             ApplyCounts(startup.counts);
@@ -533,7 +576,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void RefreshCounts()
     {
-        ApplyCounts(_db.GetSmartCounts());
+        ApplyCounts(_db.GetSmartCounts(HeldNeverPlayedTrackIdOrNull));
     }
 
     private void ApplyPlaylists(List<PlaylistItem> playlists)
@@ -561,10 +604,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         RefreshCounts();
         RefreshPlaylists();
-        RefreshTracks();
+        _ = RefreshTracksAsync();
         if (ActiveDestinationKind == NavDestinationKind.Statistics)
         {
-            RefreshStatistics();
+            _ = RefreshStatisticsAsync();
         }
     }
 
@@ -576,25 +619,35 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var search = SearchQuery;
         var sortCol = SortColumn;
         var sortAsc = SortAscending;
+        var limit = dest == NavDestinationKind.Library ? _libraryLimit : (int?)null;
+        var preserveId = HeldNeverPlayedTrackIdOrNull;
 
         var data = await Task.Run(() =>
         {
-            var counts = _db.GetSmartCounts();
+            var counts = _db.GetSmartCounts(preserveId);
             var playlists = _db.GetPlaylists();
             var tracks = dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
                 ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
-                : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc);
-            return (counts, playlists, tracks);
+                : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc, limit, preserveId);
+            var summary = dest == NavDestinationKind.Library ? _db.GetLibraryQuerySummary(search) : null;
+            return (counts, playlists, tracks, summary);
         });
 
         if (_disposed) return;
+
+        if (data.summary is not null)
+        {
+            _totalLibraryMatchingCount = data.summary.TotalCount;
+            _totalLibraryMatchingDuration = data.summary.TotalDurationSeconds;
+            _libraryMatchingFormats = data.summary.FormatsSummary;
+        }
 
         ApplyCounts(data.counts);
         ApplyPlaylists(data.playlists);
         ApplyTracks(data.tracks, incremental: incremental);
         if (ActiveDestinationKind == NavDestinationKind.Statistics)
         {
-            RefreshStatistics();
+            await RefreshStatisticsAsync();
         }
     }
 
@@ -624,19 +677,28 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 var sortCol = SortColumn;
                 var sortAsc = SortAscending;
                 var isTracks = IsTracksView;
+                var limit = dest == NavDestinationKind.Library ? _libraryLimit : (int?)null;
+                var preserveId = HeldNeverPlayedTrackIdOrNull;
 
                 var data = await Task.Run(() =>
                 {
-                    var counts = _db.GetSmartCounts();
+                    var counts = _db.GetSmartCounts(preserveId);
                     List<TrackItem>? tracks = isTracks
                         ? (dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
                             ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
-                            : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc))
+                            : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc, limit, preserveId))
                         : null;
-                    return (counts, tracks);
+                    var summary = isTracks && dest == NavDestinationKind.Library ? _db.GetLibraryQuerySummary(search) : null;
+                    return (counts, tracks, summary);
                 });
 
                 if (_disposed) return;
+                if (data.summary is not null && dest == NavDestinationKind.Library)
+                {
+                    _totalLibraryMatchingCount = data.summary.TotalCount;
+                    _totalLibraryMatchingDuration = data.summary.TotalDurationSeconds;
+                    _libraryMatchingFormats = data.summary.FormatsSummary;
+                }
                 ApplyCounts(data.counts);
                 if (data.tracks is not null && IsTracksView)
                 {
@@ -650,14 +712,54 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void RefreshTracks(bool incremental = false)
+    public async Task RefreshTracksAsync(bool incremental = false)
     {
-        List<TrackItem> rows = ActiveDestinationKind == NavDestinationKind.UserPlaylist && ActivePlaylist is not null
-            ? _db.GetPlaylistTracks(ActivePlaylist.Id, SearchQuery, SortColumn, SortAscending)
-            : _db.GetTracks(ActiveDestinationKind == NavDestinationKind.SmartPlaylist ? ActiveSmartPlaylist : SmartPlaylistType.Library,
-                SearchQuery, SortColumn, SortAscending);
+        _tracksLoadCts?.Cancel();
+        _tracksLoadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _tracksLoadCts = cts;
+        var token = cts.Token;
 
-        ApplyTracks(rows, incremental);
+        var dest = ActiveDestinationKind;
+        var smart = ActiveSmartPlaylist;
+        var playlistId = ActivePlaylist?.Id;
+        var search = SearchQuery;
+        var sortCol = SortColumn;
+        var sortAsc = SortAscending;
+        var limit = dest == NavDestinationKind.Library ? _libraryLimit : (int?)null;
+        var preserveId = HeldNeverPlayedTrackIdOrNull;
+
+        try
+        {
+            var data = await Task.Run(() =>
+            {
+                var rows = dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
+                    ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
+                    : _db.GetTracks(
+                        dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library,
+                        search,
+                        sortCol,
+                        sortAsc,
+                        limit,
+                        preserveId);
+                var summary = dest == NavDestinationKind.Library ? _db.GetLibraryQuerySummary(search) : null;
+                return (rows, summary);
+            }, token);
+
+            if (token.IsCancellationRequested || _disposed) return;
+
+            if (data.summary is not null)
+            {
+                _totalLibraryMatchingCount = data.summary.TotalCount;
+                _totalLibraryMatchingDuration = data.summary.TotalDurationSeconds;
+                _libraryMatchingFormats = data.summary.FormatsSummary;
+            }
+            ApplyTracks(data.rows, incremental);
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer navigation, search, or sort action
+        }
     }
 
     private void ApplyTracks(List<TrackItem> rows, bool incremental)
@@ -808,6 +910,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         UpdateHeaderMeta();
         OnPropertyChanged(nameof(HasTracks));
+        OnPropertyChanged(nameof(HasMoreLibraryTracks));
+        OnPropertyChanged(nameof(LibraryFooterSummary));
+        OnPropertyChanged(nameof(LoadMoreLibraryButtonLabel));
         OnPropertyChanged(nameof(ShowEmptyNoFolder));
         OnPropertyChanged(nameof(ShowEmptyNoMatches));
     }
@@ -821,7 +926,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 case SmartPlaylistType.NeverPlayed:
                     HeaderKicker = "Smart Playlist · Live Query";
                     HeaderTitle = "Never Played";
-                    HeaderDescription = "A random selection of 20 unplayed tracks — listened tracks are replaced with new ones automatically.";
+                    HeaderDescription = "A random selection of 20 unplayed tracks — finished tracks are replaced with new ones automatically.";
                     HeaderSeedBrush = FormatHelpers.GetSeedGradientBrush("smart-never-played");
                     break;
                 case SmartPlaylistType.ForgottenTracks:
@@ -833,7 +938,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 case SmartPlaylistType.RecentlyPlayed:
                     HeaderKicker = "Smart Playlist · Live Query";
                     HeaderTitle = "Recently Played";
-                    HeaderDescription = "Your most recent listening activity ordered newest-first from the local database.";
+                    HeaderDescription = "Up to 20 of your most recently played tracks ordered newest-first from the local database.";
                     HeaderSeedBrush = FormatHelpers.GetSeedGradientBrush("smart-recently-played");
                     break;
                 case SmartPlaylistType.LovedTracks:
@@ -872,10 +977,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var smart = ActiveSmartPlaylist;
             var playlistId = ActivePlaylist?.Id;
             var search = SearchQuery;
+            var preserveId = HeldNeverPlayedTrackIdOrNull;
 
             _ = Task.Run(() =>
             {
-                var rawCovers = _db.GetPlaylistHeaderCovers(dest, smart, playlistId, search);
+                var rawCovers = _db.GetPlaylistHeaderCovers(dest, smart, playlistId, search, preserveId);
                 var decoded = new List<Bitmap>(4);
                 foreach (var bytes in rawCovers)
                 {
@@ -906,15 +1012,21 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             folderLabel = $"Folder: {IndexedDirectory}";
         }
-        var totalDur = Tracks.Sum(t => t.DurationSeconds);
-        var trackWord = Tracks.Count == 1 ? "track" : "tracks";
-        var formats = Tracks.Select(t => t.Format).Distinct().Select(f => f.ToString()).ToList();
+        var totalCount = ActiveDestinationKind == NavDestinationKind.Library ? _totalLibraryMatchingCount : Tracks.Count;
+        var totalDur = ActiveDestinationKind == NavDestinationKind.Library ? _totalLibraryMatchingDuration : Tracks.Sum(t => t.DurationSeconds);
+        var trackWord = totalCount == 1 ? "track" : "tracks";
+        var countLabel = ActiveDestinationKind == NavDestinationKind.Library && Tracks.Count < totalCount
+            ? $"{totalCount:N0} {trackWord} (showing {Tracks.Count:N0}), {FormatHelpers.FormatTotalDuration(totalDur)}"
+            : $"{totalCount:N0} {trackWord}, {FormatHelpers.FormatTotalDuration(totalDur)}";
+        var formatsSummary = ActiveDestinationKind == NavDestinationKind.Library
+            ? _libraryMatchingFormats
+            : string.Join(" / ", Tracks.Select(t => t.Format).Distinct().Select(f => f.ToString()));
         var parts = new List<string>
         {
             folderLabel,
-            $"{Tracks.Count} {trackWord}, {FormatHelpers.FormatTotalDuration(totalDur)}"
+            countLabel
         };
-        if (formats.Count > 0) parts.Add(string.Join(" / ", formats));
+        if (!string.IsNullOrWhiteSpace(formatsSummary)) parts.Add(formatsSummary);
         if (DateTimeOffset.TryParse(LastIndexedAtRaw, out var syncedAt))
         {
             parts.Add($"Synced {FormatHelpers.FormatLastPlayed(syncedAt)}");
@@ -930,37 +1042,67 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsFourCovers));
     }
 
-    private void RefreshStatistics()
+    private async Task RefreshStatisticsAsync()
     {
-        var stats = _db.GetStatistics(SelectedStatsPeriod);
-        StatsTotalTracks = stats.TotalTracks;
-        StatsTotalPlays = stats.TotalPlays;
-        StatsTotalListeningLabel = FormatHelpers.FormatTotalDuration(stats.TotalListeningSeconds);
-        StatsNeverPlayed = stats.NeverPlayedCount;
-        StatsLoved = stats.LovedCount;
+        _statsLoadCts?.Cancel();
+        _statsLoadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _statsLoadCts = cts;
+        var token = cts.Token;
+        var period = SelectedStatsPeriod;
 
-        TopArtists.Clear();
-        foreach (var a in stats.TopArtists) TopArtists.Add(a);
+        try
+        {
+            var stats = await Task.Run(() =>
+            {
+                var summary = _db.GetStatistics(period);
+                foreach (var al in summary.TopAlbums)
+                {
+                    if (token.IsCancellationRequested) break;
+                    al.PredecodeCover();
+                }
+                return summary;
+            }, token);
 
-        TopAlbums.Clear();
-        foreach (var al in stats.TopAlbums) TopAlbums.Add(al);
+            if (token.IsCancellationRequested || _disposed) return;
 
-        TopTracks.Clear();
-        foreach (var t in stats.TopTracks) TopTracks.Add(t);
+            StatsTotalTracks = stats.TotalTracks;
+            StatsTotalPlays = stats.TotalPlays;
+            StatsTotalListeningLabel = FormatHelpers.FormatTotalDuration(stats.TotalListeningSeconds);
+            StatsNeverPlayed = stats.NeverPlayedCount;
+            StatsLoved = stats.LovedCount;
 
-        RecentEvents.Clear();
-        foreach (var ev in stats.RecentEvents) RecentEvents.Add(ev);
+            TopArtists.Clear();
+            foreach (var a in stats.TopArtists) TopArtists.Add(a);
 
-        OnPropertyChanged(nameof(StatsPeriodLabel));
-        OnPropertyChanged(nameof(StatsTracksCaption));
-        OnPropertyChanged(nameof(HasTopArtists));
-        OnPropertyChanged(nameof(NoTopArtists));
-        OnPropertyChanged(nameof(HasTopAlbums));
-        OnPropertyChanged(nameof(NoTopAlbums));
-        OnPropertyChanged(nameof(HasTopTracks));
-        OnPropertyChanged(nameof(NoTopTracks));
-        OnPropertyChanged(nameof(HasRecentEvents));
-        OnPropertyChanged(nameof(NoRecentEvents));
+            TopAlbums.Clear();
+            foreach (var al in stats.TopAlbums) TopAlbums.Add(al);
+
+            TopTracks.Clear();
+            foreach (var t in stats.TopTracks)
+            {
+                t.CoverArtLoader = _coverLoader;
+                TopTracks.Add(t);
+            }
+
+            RecentEvents.Clear();
+            foreach (var ev in stats.RecentEvents) RecentEvents.Add(ev);
+
+            OnPropertyChanged(nameof(StatsPeriodLabel));
+            OnPropertyChanged(nameof(StatsTracksCaption));
+            OnPropertyChanged(nameof(HasTopArtists));
+            OnPropertyChanged(nameof(NoTopArtists));
+            OnPropertyChanged(nameof(HasTopAlbums));
+            OnPropertyChanged(nameof(NoTopAlbums));
+            OnPropertyChanged(nameof(HasTopTracks));
+            OnPropertyChanged(nameof(NoTopTracks));
+            OnPropertyChanged(nameof(HasRecentEvents));
+            OnPropertyChanged(nameof(NoRecentEvents));
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer period or view selection
+        }
     }
 
     private void NotifyNavChanged()
@@ -980,9 +1122,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsUserPlaylistView));
         OnPropertyChanged(nameof(IsNotUserPlaylistView));
         OnPropertyChanged(nameof(ShowLibraryMetadata));
+        OnPropertyChanged(nameof(HasMoreLibraryTracks));
+        OnPropertyChanged(nameof(LibraryFooterSummary));
     }
 
-    partial void OnSearchQueryChanged(string value) => _ = DebouncedSearchRefreshAsync();
+    partial void OnSearchQueryChanged(string value)
+    {
+        _libraryLimit = LibraryPageSize;
+        _ = DebouncedSearchRefreshAsync();
+    }
 
     private async Task DebouncedSearchRefreshAsync()
     {
@@ -995,22 +1143,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             await Task.Delay(150, token);
-            var dest = ActiveDestinationKind;
-            var smart = ActiveSmartPlaylist;
-            var playlistId = ActivePlaylist?.Id;
-            var search = SearchQuery;
-            var sortCol = SortColumn;
-            var sortAsc = SortAscending;
-
-            var rows = await Task.Run(() =>
-                dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
-                    ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
-                    : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc),
-                token);
-
             if (!token.IsCancellationRequested && !_disposed)
             {
-                ApplyTracks(rows, incremental: false);
+                await RefreshTracksAsync(incremental: false);
             }
         }
         catch (OperationCanceledException)
@@ -1145,36 +1280,47 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void SelectLibrary()
     {
+        _libraryLimit = LibraryPageSize;
         ActiveDestinationKind = NavDestinationKind.Library;
         ActiveSmartPlaylist = SmartPlaylistType.Library;
         ActivePlaylist = null;
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifyNavChanged();
-        RefreshTracks();
+        _ = RefreshTracksAsync();
     }
 
     [RelayCommand]
     public void SelectSmartPlaylist(SmartPlaylistType kind)
     {
+        _libraryLimit = LibraryPageSize;
         ActiveDestinationKind = NavDestinationKind.SmartPlaylist;
         ActiveSmartPlaylist = kind;
         ActivePlaylist = null;
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifyNavChanged();
-        RefreshTracks();
+        _ = RefreshTracksAsync();
     }
 
     [RelayCommand]
     public void SelectPlaylist(PlaylistItem playlist)
     {
+        _libraryLimit = LibraryPageSize;
         ActiveDestinationKind = NavDestinationKind.UserPlaylist;
         ActivePlaylist = playlist;
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifyNavChanged();
-        RefreshTracks();
+        _ = RefreshTracksAsync();
+    }
+
+    [RelayCommand]
+    public async Task LoadMoreLibraryTracksAsync()
+    {
+        if (ActiveDestinationKind != NavDestinationKind.Library) return;
+        _libraryLimit += LibraryPageSize;
+        await RefreshTracksAsync();
     }
 
     [RelayCommand]
@@ -1182,7 +1328,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         ActiveDestinationKind = NavDestinationKind.Statistics;
         NotifyNavChanged();
-        RefreshStatistics();
+        _ = RefreshStatisticsAsync();
     }
 
     [RelayCommand]
@@ -1233,7 +1379,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         RefreshPlaylists();
         if (ActiveDestinationKind == NavDestinationKind.UserPlaylist && ActivePlaylist?.Id == playlistId)
         {
-            RefreshTracks();
+            _ = RefreshTracksAsync();
         }
         ShowToast("Added track to playlist.", success: true);
     }
@@ -1244,7 +1390,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         if (ActivePlaylist is null) return;
         _db.RemoveTrackFromPlaylist(ActivePlaylist.Id, track.Id);
         RefreshPlaylists();
-        RefreshTracks();
+        _ = RefreshTracksAsync();
     }
 
     // Sorting Commands
@@ -1261,13 +1407,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             SortAscending = column != SortColumn.PlayCount && column != SortColumn.LastPlayedAt;
         }
 
+        _libraryLimit = LibraryPageSize;
         OnPropertyChanged(nameof(TitleSortLabel));
         OnPropertyChanged(nameof(ArtistSortLabel));
         OnPropertyChanged(nameof(AlbumSortLabel));
         OnPropertyChanged(nameof(FormatSortLabel));
         OnPropertyChanged(nameof(PlaysSortLabel));
         OnPropertyChanged(nameof(LastPlayedSortLabel));
-        RefreshTracks();
+        _ = RefreshTracksAsync();
     }
 
     // Statistics Commands
@@ -1279,7 +1426,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsMonthlyPeriod));
         OnPropertyChanged(nameof(IsYearlyPeriod));
         OnPropertyChanged(nameof(IsTotalPeriod));
-        RefreshStatistics();
+        _ = RefreshStatisticsAsync();
     }
 
     // Theme & Library Settings Commands
@@ -1463,10 +1610,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _scanCts?.Cancel();
         _searchDebounceCts?.Cancel();
         _enrichmentCts?.Cancel();
+        _tracksLoadCts?.Cancel();
+        _statsLoadCts?.Cancel();
         _player.Stop();
         _scanner.StopWatching();
         _playQueue.Clear();
         _activeDynamicSmartPlaylist = null;
+        Interlocked.Exchange(ref _heldNeverPlayedTrackId, 0);
+        _libraryLimit = LibraryPageSize;
+        _totalLibraryMatchingCount = 0;
+        _totalLibraryMatchingDuration = 0;
+        _libraryMatchingFormats = string.Empty;
         CurrentTrack = null;
         IsPlaying = false;
         PositionSeconds = 0;
@@ -1481,6 +1635,52 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         RefreshAllLibraryData();
         RefreshUpNext();
         ShowToast("Local library database cleared.");
+    }
+
+    private async Task FinalizeHeldNeverPlayedTrackAsync(bool appendToDynamicQueue)
+    {
+        var heldId = Interlocked.Exchange(ref _heldNeverPlayedTrackId, 0);
+        if (heldId <= 0) return;
+
+        var data = await Task.Run(() =>
+        {
+            _db.SyncNeverPlayedSelection();
+            var counts = _db.GetSmartCounts();
+            List<TrackItem>? latestNeverPlayed = appendToDynamicQueue
+                ? _db.GetTracks(SmartPlaylistType.NeverPlayed)
+                : null;
+            return (counts, latestNeverPlayed);
+        });
+
+        if (_disposed) return;
+
+        ApplyCounts(data.counts);
+
+        if (data.latestNeverPlayed is not null)
+        {
+            var existingIds = new HashSet<long>(_playQueue.Select(t => t.Id));
+            var added = false;
+            foreach (var nextTrack in data.latestNeverPlayed)
+            {
+                if (!existingIds.Contains(nextTrack.Id))
+                {
+                    nextTrack.CoverArtLoader = _coverLoader;
+                    _playQueue.Add(nextTrack);
+                    existingIds.Add(nextTrack.Id);
+                    added = true;
+                }
+            }
+            if (added)
+            {
+                RefreshUpNext();
+            }
+        }
+
+        if (ActiveDestinationKind == NavDestinationKind.SmartPlaylist &&
+            ActiveSmartPlaylist == SmartPlaylistType.NeverPlayed)
+        {
+            await RefreshTracksAsync(incremental: true);
+        }
     }
 
     // Playback & Transport Commands
@@ -1533,6 +1733,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             _playQueue = [track];
         }
 
+        var heldId = Interlocked.Read(ref _heldNeverPlayedTrackId);
+        if (heldId > 0 && heldId != track.Id)
+        {
+            await FinalizeHeldNeverPlayedTrackAsync(
+                appendToDynamicQueue: _activeDynamicSmartPlaylist == SmartPlaylistType.NeverPlayed);
+        }
+
         try
         {
             _player.PlayTrack(track);
@@ -1574,6 +1781,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             await PlayTrackWithQueueAsync(CurrentTrack);
             return;
         }
+
+        await FinalizeHeldNeverPlayedTrackAsync(
+            appendToDynamicQueue: _activeDynamicSmartPlaylist == SmartPlaylistType.NeverPlayed);
 
         var idx = _playQueue.FindIndex(t => t.Id == CurrentTrack.Id);
         if (IsShuffle && _playQueue.Count > 1)
@@ -1654,7 +1864,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         RefreshCounts();
         if (ActiveDestinationKind == NavDestinationKind.SmartPlaylist && ActiveSmartPlaylist == SmartPlaylistType.LovedTracks)
         {
-            RefreshTracks();
+            _ = RefreshTracksAsync();
         }
     }
 
@@ -1909,6 +2119,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _scanCts?.Dispose();
         _searchDebounceCts?.Cancel();
         _searchDebounceCts?.Dispose();
+        _tracksLoadCts?.Cancel();
+        _tracksLoadCts?.Dispose();
+        _statsLoadCts?.Cancel();
+        _statsLoadCts?.Dispose();
         _enrichmentCts?.Cancel();
         _enrichmentCts?.Dispose();
         _toastCts?.Cancel();

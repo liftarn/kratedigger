@@ -244,7 +244,7 @@
 
     <!-- Track Table -->
     <Grid Grid.Row="2"
-          RowDefinitions="Auto,*"
+          RowDefinitions="Auto,*,Auto"
           IsVisible="{Binding HasTracks}"
           Margin="28,4,28,16">
       <!-- Column Headers -->
@@ -453,6 +453,24 @@
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
+
+      <!-- Library Pagination Footer -->
+      <Border Grid.Row="2"
+              IsVisible="{Binding ShowLibraryMetadata}"
+              Padding="10,10,10,2">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0"
+                     Text="{Binding LibraryFooterSummary}"
+                     FontSize="12"
+                     Foreground="{DynamicResource TextMutedBrush}"
+                     VerticalAlignment="Center" />
+          <Button Grid.Column="1"
+                  Classes="btn-secondary"
+                  IsVisible="{Binding HasMoreLibraryTracks}"
+                  Content="{Binding LoadMoreLibraryButtonLabel}"
+                  Command="{Binding LoadMoreLibraryTracksCommand}" />
+        </Grid>
+      </Border>
     </Grid>
   </Grid>
 </UserControl>

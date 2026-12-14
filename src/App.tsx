@@ -23,6 +23,7 @@ import {
 } from './lib/directoryHandles.ts';
 import type {
   AppSettings,
+  AudioFormat,
   ClementineImportResult,
   LibraryStatsSummary,
   PlaylistRecord,
@@ -55,7 +56,18 @@ export default function App() {
 
   const { themeMode, resolvedTheme, setThemeMode } = useTheme(settings.theme_mode);
 
+  const LIBRARY_PAGE_SIZE = 200;
   const [tracks, setTracks] = useState<TrackRecord[]>([]);
+  const [libraryLimit, setLibraryLimit] = useState(LIBRARY_PAGE_SIZE);
+  const [libraryTotals, setLibraryTotals] = useState<{
+    totalCount: number;
+    totalDurationSec: number;
+    formats: AudioFormat[];
+  }>({
+    totalCount: 0,
+    totalDurationSec: 0,
+    formats: [],
+  });
   const [tracksLoading, setTracksLoading] = useState(true);
   const [counts, setCounts] = useState<SmartPlaylistCounts>({
     library: 0,
@@ -88,6 +100,7 @@ export default function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const [playQueue, setPlayQueue] = useState<TrackRecord[]>([]);
+  const playQueueRef = useRef<TrackRecord[]>([]);
   const [currentTrack, setCurrentTrack] = useState<TrackRecord | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -105,6 +118,7 @@ export default function App() {
   const scrobbledRef = useRef(false);
   const recordingPlayRef = useRef(false);
   const dynamicSmartQueueRef = useRef<'never_played' | 'forgotten' | null>(null);
+  const heldNeverPlayedIdRef = useRef<number | null>(null);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -122,6 +136,7 @@ export default function App() {
   // Reset sorting when switching smart playlist views so Clementine order applies naturally
   const handleSelectNav = (dest: NavDestination) => {
     setNav(dest);
+    setLibraryLimit(LIBRARY_PAGE_SIZE);
     setSortColumn('default');
     setSortDirection('asc');
   };
@@ -134,6 +149,10 @@ export default function App() {
       params.set('playlistId', String(nav.id));
     } else {
       params.set('view', 'library');
+      params.set('limit', String(libraryLimit));
+    }
+    if (heldNeverPlayedIdRef.current !== null) {
+      params.set('preserveNeverPlayedId', String(heldNeverPlayedIdRef.current));
     }
     if (searchQuery.trim()) params.set('q', searchQuery.trim());
     if (sortColumn !== 'default') {
@@ -148,16 +167,29 @@ export default function App() {
       const res = await fetch(`/api/tracks?${params.toString()}`);
       const json = (await res.json()) as {
         tracks: TrackRecord[];
+        totalCount?: number;
+        totalDurationSec?: number;
+        formats?: AudioFormat[];
         counts: SmartPlaylistCounts;
       };
       setTracks(json.tracks);
       setCounts(json.counts);
+      if (nav.type === 'library') {
+        setLibraryTotals({
+          totalCount: json.totalCount ?? json.tracks.length,
+          totalDurationSec:
+            json.totalDurationSec ??
+            json.tracks.reduce((sum, t) => sum + (t.duration_sec || 0), 0),
+          formats:
+            json.formats ?? Array.from(new Set(json.tracks.map((t) => t.format))),
+        });
+      }
     } finally {
       if (!silent) {
         setTracksLoading(false);
       }
     }
-  }, [nav, searchQuery, sortColumn, sortDirection]);
+  }, [libraryLimit, nav, searchQuery, sortColumn, sortDirection]);
 
   const fetchPlaylists = useCallback(async () => {
     const res = await fetch('/api/playlists');
@@ -425,8 +457,12 @@ export default function App() {
     setNeedsFolderRelink(false);
     setCurrentTrack(null);
     setIsPlaying(false);
+    playQueueRef.current = [];
     setPlayQueue([]);
     dynamicSmartQueueRef.current = null;
+    heldNeverPlayedIdRef.current = null;
+    setLibraryLimit(LIBRARY_PAGE_SIZE);
+    setLibraryTotals({ totalCount: 0, totalDurationSec: 0, formats: [] });
     const res = await fetch('/api/library', { method: 'DELETE' });
     if (res.ok) {
       const json = (await res.json()) as {
@@ -473,11 +509,66 @@ export default function App() {
     return json.result;
   };
 
+  const finalizeHeldNeverPlayedTrack = useCallback(
+    async (appendToDynamicQueue: boolean) => {
+      const heldId = heldNeverPlayedIdRef.current;
+      if (heldId === null) return;
+      heldNeverPlayedIdRef.current = null;
+
+      try {
+        const res = await fetch('/api/smart/never-played/sync', { method: 'POST' });
+        if (res.ok) {
+          const json = (await res.json()) as { counts: SmartPlaylistCounts };
+          setCounts(json.counts);
+        }
+
+        if (appendToDynamicQueue) {
+          const dynRes = await fetch('/api/tracks?view=never_played');
+          if (dynRes.ok) {
+            const dynJson = (await dynRes.json()) as {
+              tracks?: TrackRecord[];
+              counts?: SmartPlaylistCounts;
+            };
+            if (dynJson.counts) {
+              setCounts(dynJson.counts);
+            }
+            if (dynJson.tracks) {
+              const existingIds = new Set(playQueueRef.current.map((t) => t.id));
+              const additions = dynJson.tracks.filter((t) => !existingIds.has(t.id));
+              if (additions.length > 0) {
+                const updated = [...playQueueRef.current, ...additions];
+                playQueueRef.current = updated;
+                setPlayQueue(updated);
+              }
+            }
+          }
+        }
+
+        if (nav.type === 'smart' && nav.key === 'never_played') {
+          await fetchTracks(true);
+        }
+      } catch {
+        // Ignore sync error during track transition
+      }
+    },
+    [fetchTracks, nav]
+  );
+
   // Playback helpers
   const startTrackPlayback = useCallback(
     async (track: TrackRecord, queueList?: TrackRecord[]) => {
       if (queueList) {
+        playQueueRef.current = queueList;
         setPlayQueue(queueList);
+      }
+
+      if (
+        heldNeverPlayedIdRef.current !== null &&
+        heldNeverPlayedIdRef.current !== track.id
+      ) {
+        void finalizeHeldNeverPlayedTrack(
+          dynamicSmartQueueRef.current === 'never_played'
+        );
       }
 
       const file = getLiveAudioFile(track.relative_path);
@@ -527,7 +618,7 @@ export default function App() {
         notify(`Could not decode ${track.file_name} in this browser.`, 'error');
       }
     },
-    [isMuted, notify, volume]
+    [finalizeHeldNeverPlayedTrack, isMuted, notify, volume]
   );
 
   const handlePlayAll = (doShuffle: boolean) => {
@@ -543,39 +634,46 @@ export default function App() {
     startTrackPlayback(list[0], list);
   };
 
-  const handleNext = useCallback(() => {
-    if (!currentTrack || playQueue.length === 0) return;
+  const handleNext = useCallback(async () => {
+    if (!currentTrack || playQueueRef.current.length === 0) return;
     if (repeatMode === 'one') {
-      startTrackPlayback(currentTrack);
+      await startTrackPlayback(currentTrack);
       return;
     }
-    const idx = playQueue.findIndex((t) => t.id === currentTrack.id);
-    if (shuffle && playQueue.length > 1) {
-      let rand = Math.floor(Math.random() * playQueue.length);
-      if (rand === idx) rand = (idx + 1) % playQueue.length;
-      startTrackPlayback(playQueue[rand]);
+
+    await finalizeHeldNeverPlayedTrack(
+      dynamicSmartQueueRef.current === 'never_played'
+    );
+
+    const activeQueue = playQueueRef.current;
+    const idx = activeQueue.findIndex((t) => t.id === currentTrack.id);
+    if (shuffle && activeQueue.length > 1) {
+      let rand = Math.floor(Math.random() * activeQueue.length);
+      if (rand === idx) rand = (idx + 1) % activeQueue.length;
+      await startTrackPlayback(activeQueue[rand]);
       return;
     }
     const nextIdx = idx + 1;
-    if (nextIdx < playQueue.length) {
-      startTrackPlayback(playQueue[nextIdx]);
+    if (nextIdx < activeQueue.length) {
+      await startTrackPlayback(activeQueue[nextIdx]);
     } else if (repeatMode === 'all') {
-      startTrackPlayback(playQueue[0]);
+      await startTrackPlayback(activeQueue[0]);
     } else {
       setIsPlaying(false);
     }
-  }, [currentTrack, playQueue, repeatMode, shuffle, startTrackPlayback]);
+  }, [currentTrack, finalizeHeldNeverPlayedTrack, repeatMode, shuffle, startTrackPlayback]);
 
   const handlePrev = () => {
-    if (!currentTrack || playQueue.length === 0) return;
+    const activeQueue = playQueueRef.current;
+    if (!currentTrack || activeQueue.length === 0) return;
     if (audioRef.current && audioRef.current.currentTime > 3) {
       audioRef.current.currentTime = 0;
       setCurrentTime(0);
       return;
     }
-    const idx = playQueue.findIndex((t) => t.id === currentTrack.id);
-    const prevIdx = idx > 0 ? idx - 1 : playQueue.length - 1;
-    startTrackPlayback(playQueue[prevIdx]);
+    const idx = activeQueue.findIndex((t) => t.id === currentTrack.id);
+    const prevIdx = idx > 0 ? idx - 1 : activeQueue.length - 1;
+    startTrackPlayback(activeQueue[prevIdx]);
   };
 
   const triggerRecordPlay = useCallback(
@@ -585,6 +683,11 @@ export default function App() {
       scrobbledRef.current = true;
       setScrobbledThisPlay(true);
 
+      const wasUnplayed = track.play_count === 0;
+      if (wasUnplayed) {
+        heldNeverPlayedIdRef.current = track.id;
+      }
+
       try {
         const res = await fetch(`/api/tracks/${track.id}/record-play`, {
           method: 'POST',
@@ -592,6 +695,7 @@ export default function App() {
           body: JSON.stringify({
             durationListenedSec: Math.round(listened),
             scrobble: true,
+            deferNeverPlayedRemoval: wasUnplayed,
           }),
         });
         if (res.ok) {
@@ -625,20 +729,21 @@ export default function App() {
           if (nav.type === 'smart') {
             fetchTracks(true).catch(() => {});
           }
-          if (dynamicSmartQueueRef.current) {
-            const activeView = dynamicSmartQueueRef.current;
-            fetch(`/api/tracks?view=${encodeURIComponent(activeView)}`)
+          if (dynamicSmartQueueRef.current === 'forgotten') {
+            fetch('/api/tracks?view=forgotten')
               .then((r) => (r.ok ? r.json() : null))
               .then((dynJson: { tracks?: TrackRecord[]; counts?: SmartPlaylistCounts } | null) => {
                 if (!dynJson?.tracks) return;
                 if (dynJson.counts) {
                   setCounts(dynJson.counts);
                 }
-                setPlayQueue((prev) => {
-                  const existingIds = new Set(prev.map((t) => t.id));
-                  const additions = dynJson.tracks!.filter((t) => !existingIds.has(t.id));
-                  return additions.length > 0 ? [...prev, ...additions] : prev;
-                });
+                const existingIds = new Set(playQueueRef.current.map((t) => t.id));
+                const additions = dynJson.tracks.filter((t) => !existingIds.has(t.id));
+                if (additions.length > 0) {
+                  const updated = [...playQueueRef.current, ...additions];
+                  playQueueRef.current = updated;
+                  setPlayQueue(updated);
+                }
               })
               .catch(() => {});
           }
@@ -687,16 +792,16 @@ export default function App() {
           Math.max(effDuration < 20 ? effDuration * 0.5 : 15, effDuration * 0.5)
         );
         if (listenedSecRef.current >= threshold) {
-          triggerRecordPlay(currentTrack, listenedSecRef.current);
+          void triggerRecordPlay(currentTrack, listenedSecRef.current);
         }
       }
     };
 
-    const onEnded = () => {
+    const onEnded = async () => {
       if (currentTrack && !scrobbledRef.current && listenedSecRef.current >= 5) {
-        triggerRecordPlay(currentTrack, listenedSecRef.current);
+        await triggerRecordPlay(currentTrack, listenedSecRef.current);
       }
-      handleNext();
+      await handleNext();
     };
 
     const onPlay = () => setIsPlaying(true);
@@ -816,6 +921,7 @@ export default function App() {
   };
 
   const handleSortChange = (col: SortColumn) => {
+    setLibraryLimit(LIBRARY_PAGE_SIZE);
     if (sortColumn === col) {
       setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -889,6 +995,9 @@ export default function App() {
               smartKey={nav.type === 'smart' ? nav.key : undefined}
               playlist={activePlaylist}
               tracks={tracks}
+              totalCount={nav.type === 'library' ? libraryTotals.totalCount : undefined}
+              totalDurationSec={nav.type === 'library' ? libraryTotals.totalDurationSec : undefined}
+              libraryFormats={nav.type === 'library' ? libraryTotals.formats : undefined}
               loading={tracksLoading}
               indexedDirectoryName={settings.indexed_directory_name}
               lastIndexedAt={settings.last_indexed_at}
@@ -902,7 +1011,10 @@ export default function App() {
               sortColumn={sortColumn}
               sortDirection={sortDirection}
               playlists={playlists}
-              onSearchChange={setSearchQuery}
+              onSearchChange={(q) => {
+                setLibraryLimit(LIBRARY_PAGE_SIZE);
+                setSearchQuery(q);
+              }}
               onSortChange={handleSortChange}
               onPlayTrack={(t, list) => {
                 dynamicSmartQueueRef.current =
@@ -917,6 +1029,7 @@ export default function App() {
               onResumeSavedFolder={handleResumeSavedFolder}
               onAddTrackToPlaylist={handleAddTrackToPlaylist}
               onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
+              onLoadMore={() => setLibraryLimit((prev) => prev + LIBRARY_PAGE_SIZE)}
             />
           )}
 

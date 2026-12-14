@@ -71,10 +71,12 @@ db.exec(`
     missing INTEGER NOT NULL DEFAULT 0
   );
 
+  CREATE INDEX IF NOT EXISTS idx_tracks_missing_play ON tracks(missing, play_count);
   CREATE INDEX IF NOT EXISTS idx_tracks_play_count ON tracks(play_count);
   CREATE INDEX IF NOT EXISTS idx_tracks_last_played ON tracks(last_played_at);
   CREATE INDEX IF NOT EXISTS idx_tracks_liked ON tracks(is_liked);
   CREATE INDEX IF NOT EXISTS idx_tracks_format ON tracks(format);
+  CREATE INDEX IF NOT EXISTS idx_tracks_artist_album ON tracks(artist, album);
 
   CREATE TABLE IF NOT EXISTS playlists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -108,6 +110,7 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_play_events_played_at ON play_events(played_at);
+  CREATE INDEX IF NOT EXISTS idx_play_events_track_id ON play_events(track_id);
 
   CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
@@ -472,15 +475,19 @@ export function syncLibraryTracks(input: {
   };
 }
 
-function syncNeverPlayedSelection(): void {
+function syncNeverPlayedSelection(preserveTrackId?: number): void {
   const targetCount = 20;
+  const preserveId =
+    typeof preserveTrackId === 'number' && Number.isFinite(preserveTrackId)
+      ? preserveTrackId
+      : -1;
 
-  db.exec(`
+  db.prepare(`
     DELETE FROM never_played_selection
     WHERE track_id NOT IN (
-      SELECT id FROM tracks WHERE missing = 0 AND play_count = 0
+      SELECT id FROM tracks WHERE missing = 0 AND (play_count = 0 OR id = ?)
     )
-  `);
+  `).run(preserveId);
 
   const countRow = db
     .prepare('SELECT COUNT(*) AS count FROM never_played_selection')
@@ -594,11 +601,28 @@ export function getTracks(params: {
   q?: string;
   sort?: string;
   dir?: string;
-}): TrackRecord[] {
+  limit?: number;
+  preserveNeverPlayedId?: number;
+}): {
+  tracks: TrackRecord[];
+  totalCount: number;
+  totalDurationSec: number;
+  formats: AudioFormat[];
+} {
+  const preserveId =
+    typeof params.preserveNeverPlayedId === 'number' &&
+    Number.isFinite(params.preserveNeverPlayedId)
+      ? params.preserveNeverPlayedId
+      : -1;
+
   const conditions: string[] = ['t.missing = 0'];
   const values: Array<string | number> = [];
+  let fromClause = 'tracks t';
   let joinClause = '';
   let defaultOrder = 't.artist ASC, t.album ASC, COALESCE(t.track_number, 9999) ASC, t.title ASC';
+  const isLibraryView =
+    !params.playlistId &&
+    (!params.view || params.view === 'library');
 
   if (params.playlistId && Number.isFinite(params.playlistId)) {
     joinClause = 'INNER JOIN playlist_tracks pt ON pt.track_id = t.id';
@@ -608,9 +632,10 @@ export function getTracks(params: {
   } else {
     switch (params.view) {
       case 'never_played':
-        syncNeverPlayedSelection();
+        syncNeverPlayedSelection(preserveId > 0 ? preserveId : undefined);
         joinClause = 'INNER JOIN never_played_selection nps ON nps.track_id = t.id';
-        conditions.push('t.play_count = 0');
+        conditions.push('(t.play_count = 0 OR t.id = ?)');
+        values.push(preserveId);
         defaultOrder = 'nps.position ASC';
         break;
       case 'forgotten':
@@ -620,6 +645,8 @@ export function getTracks(params: {
         defaultOrder = 'fs.position ASC';
         break;
       case 'recently_played':
+        fromClause =
+          '(SELECT * FROM tracks WHERE missing = 0 AND last_played_at IS NOT NULL ORDER BY last_played_at DESC LIMIT 20) t';
         conditions.push('t.last_played_at IS NOT NULL');
         defaultOrder = 't.last_played_at DESC';
         break;
@@ -663,23 +690,70 @@ export function getTracks(params: {
     }
   }
 
-  const limitClause =
-    params.view === 'never_played' || params.view === 'forgotten'
-      ? 'LIMIT 20'
-      : params.view === 'recently_played' && !params.sort
-        ? 'LIMIT 100'
-        : '';
+  const libraryLimit =
+    typeof params.limit === 'number' && Number.isFinite(params.limit) && params.limit > 0
+      ? Math.min(50000, Math.floor(params.limit))
+      : 200;
+
+  let limitClause = '';
+  const queryValues = [...values];
+  if (
+    params.view === 'never_played' ||
+    params.view === 'forgotten' ||
+    params.view === 'recently_played'
+  ) {
+    limitClause = 'LIMIT 20';
+  } else if (isLibraryView) {
+    limitClause = 'LIMIT ?';
+    queryValues.push(libraryLimit);
+  }
+
+  const whereSql = conditions.join(' AND ');
   const sql = `
     SELECT t.*
-    FROM tracks t
+    FROM ${fromClause}
     ${joinClause}
-    WHERE ${conditions.join(' AND ')}
+    WHERE ${whereSql}
     ORDER BY ${orderClause}
     ${limitClause}
   `;
 
-  const rows = db.prepare(sql).all(...values) as Array<Record<string, unknown>>;
-  return rows.map(mapTrackRow);
+  const rows = db.prepare(sql).all(...queryValues) as Array<Record<string, unknown>>;
+  const tracks = rows.map(mapTrackRow);
+
+  if (isLibraryView) {
+    const agg = db
+      .prepare(`
+        SELECT COUNT(*) AS total_count, COALESCE(SUM(t.duration_sec), 0) AS total_duration_sec
+        FROM ${fromClause}
+        ${joinClause}
+        WHERE ${whereSql}
+      `)
+      .get(...values) as { total_count: number; total_duration_sec: number };
+    const fmtRows = db
+      .prepare(`
+        SELECT DISTINCT t.format AS format
+        FROM ${fromClause}
+        ${joinClause}
+        WHERE ${whereSql}
+        ORDER BY t.format ASC
+      `)
+      .all(...values) as Array<{ format: string }>;
+
+    return {
+      tracks,
+      totalCount: Number(agg?.total_count ?? tracks.length),
+      totalDurationSec: Number(agg?.total_duration_sec ?? 0),
+      formats: fmtRows.map((r) => normalizeFormat(r.format)),
+    };
+  }
+
+  return {
+    tracks,
+    totalCount: tracks.length,
+    totalDurationSec: tracks.reduce((sum, t) => sum + (t.duration_sec || 0), 0),
+    formats: Array.from(new Set(tracks.map((t) => t.format))),
+  };
 }
 
 export function getTrackById(id: number): TrackRecord | null {
@@ -689,27 +763,43 @@ export function getTrackById(id: number): TrackRecord | null {
   return row ? mapTrackRow(row) : null;
 }
 
-export function getSmartCounts(): SmartPlaylistCounts {
+export function getSmartCounts(preserveNeverPlayedId?: number): SmartPlaylistCounts {
+  const preserveId =
+    typeof preserveNeverPlayedId === 'number' && Number.isFinite(preserveNeverPlayedId)
+      ? preserveNeverPlayedId
+      : -1;
+
   const row = db
     .prepare(`
       SELECT
         COUNT(*) AS library,
-        SUM(CASE WHEN play_count = 0 THEN 1 ELSE 0 END) AS never_played,
+        SUM(
+          CASE
+            WHEN play_count = 0
+              OR (id = ? AND id IN (SELECT track_id FROM never_played_selection))
+            THEN 1 ELSE 0
+          END
+        ) AS never_played,
         SUM(CASE WHEN play_count > 0 AND last_played_at IS NOT NULL THEN 1 ELSE 0 END) AS forgotten,
         SUM(CASE WHEN last_played_at IS NOT NULL THEN 1 ELSE 0 END) AS recently_played,
         SUM(CASE WHEN is_liked = 1 THEN 1 ELSE 0 END) AS loved
       FROM tracks
       WHERE missing = 0
     `)
-    .get() as Record<string, number | null>;
+    .get(preserveId) as Record<string, number | null>;
 
   return {
     library: Number(row.library ?? 0),
     never_played: Math.min(20, Number(row.never_played ?? 0)),
     forgotten: Math.min(20, Number(row.forgotten ?? 0)),
-    recently_played: Math.min(100, Number(row.recently_played ?? 0)),
+    recently_played: Math.min(20, Number(row.recently_played ?? 0)),
     loved: Number(row.loved ?? 0),
   };
+}
+
+export function finalizeNeverPlayedSelection(): SmartPlaylistCounts {
+  syncNeverPlayedSelection();
+  return getSmartCounts();
 }
 
 export function toggleTrackLike(trackId: number): TrackRecord | null {
@@ -724,7 +814,11 @@ export function toggleTrackLike(trackId: number): TrackRecord | null {
   return getTrackById(trackId);
 }
 
-export function recordTrackPlay(trackId: number, durationListenedSec: number): TrackRecord | null {
+export function recordTrackPlay(
+  trackId: number,
+  durationListenedSec: number,
+  deferNeverPlayedRemoval = false
+): TrackRecord | null {
   const existing = getTrackById(trackId);
   if (!existing) return null;
   const now = new Date().toISOString();
@@ -740,7 +834,7 @@ export function recordTrackPlay(trackId: number, durationListenedSec: number): T
     db.prepare(
       'INSERT INTO play_events (track_id, played_at, duration_listened_sec) VALUES (?, ?, ?)'
     ).run(trackId, now, safeDuration);
-    syncNeverPlayedSelection();
+    syncNeverPlayedSelection(deferNeverPlayedRemoval ? trackId : undefined);
     syncForgottenSelection(trackId);
     db.exec('COMMIT');
   } catch (err) {
@@ -865,37 +959,42 @@ export function getLibraryStats(period: StatsPeriod = 'total'): LibraryStatsSumm
       .all() as Array<Record<string, unknown>>;
     topTracks = topTrackRows.map(mapTrackRow);
 
+    const albumCoverStmt = db.prepare(
+      'SELECT cover_data_url FROM tracks WHERE missing = 0 AND album = ? AND cover_data_url IS NOT NULL LIMIT 1'
+    );
+
     const topAlbumRows = db
       .prepare(`
         SELECT
           album,
           MIN(artist) AS artist,
           SUM(play_count) AS play_count,
-          COUNT(*) AS track_count,
-          MAX(cover_data_url) AS cover_data_url
+          COUNT(*) AS track_count
         FROM tracks
-        WHERE missing = 0
+        WHERE missing = 0 AND play_count > 0
         GROUP BY album
-        HAVING SUM(play_count) > 0
         ORDER BY play_count DESC, track_count DESC
         LIMIT 10
       `)
       .all() as Array<Record<string, unknown>>;
-    topAlbums = topAlbumRows.map((r) => ({
-      album: String(r.album),
-      artist: String(r.artist),
-      play_count: Number(r.play_count),
-      track_count: Number(r.track_count),
-      cover_data_url: r.cover_data_url ? String(r.cover_data_url) : null,
-    }));
+    topAlbums = topAlbumRows.map((r) => {
+      const albumName = String(r.album);
+      const covRow = albumCoverStmt.get(albumName) as { cover_data_url?: string | null } | undefined;
+      return {
+        album: albumName,
+        artist: String(r.artist),
+        play_count: Number(r.play_count),
+        track_count: Number(r.track_count),
+        cover_data_url: covRow?.cover_data_url ? String(covRow.cover_data_url) : null,
+      };
+    });
 
     const topArtistRows = db
       .prepare(`
         SELECT artist, SUM(play_count) AS play_count, COUNT(*) AS track_count
         FROM tracks
-        WHERE missing = 0
+        WHERE missing = 0 AND play_count > 0
         GROUP BY artist
-        HAVING SUM(play_count) > 0
         ORDER BY play_count DESC, track_count DESC
         LIMIT 10
       `)
@@ -913,14 +1012,22 @@ export function getLibraryStats(period: StatsPeriod = 'total'): LibraryStatsSumm
       .prepare(`
         SELECT
           t.*,
-          COUNT(pe.id) AS period_plays,
-          MAX(pe.played_at) AS period_last_played
-        FROM play_events pe
-        INNER JOIN tracks t ON t.id = pe.track_id
-        WHERE t.missing = 0 AND pe.played_at >= ?
-        GROUP BY t.id
-        ORDER BY period_plays DESC, period_last_played DESC
-        LIMIT 10
+          agg.period_plays,
+          agg.period_last_played
+        FROM (
+          SELECT
+            pe.track_id,
+            COUNT(*) AS period_plays,
+            MAX(pe.played_at) AS period_last_played
+          FROM play_events pe
+          INNER JOIN tracks tr ON tr.id = pe.track_id
+          WHERE tr.missing = 0 AND pe.played_at >= ?
+          GROUP BY pe.track_id
+          ORDER BY period_plays DESC, period_last_played DESC
+          LIMIT 10
+        ) agg
+        INNER JOIN tracks t ON t.id = agg.track_id
+        ORDER BY agg.period_plays DESC, agg.period_last_played DESC
       `)
       .all(cutoffIso) as Array<Record<string, unknown>>;
     topTracks = topTrackRows.map((row) => ({
@@ -929,14 +1036,17 @@ export function getLibraryStats(period: StatsPeriod = 'total'): LibraryStatsSumm
       last_played_at: row.period_last_played ? String(row.period_last_played) : null,
     }));
 
+    const albumCoverStmt = db.prepare(
+      'SELECT cover_data_url FROM tracks WHERE missing = 0 AND album = ? AND cover_data_url IS NOT NULL LIMIT 1'
+    );
+
     const topAlbumRows = db
       .prepare(`
         SELECT
           t.album,
           MIN(t.artist) AS artist,
           COUNT(pe.id) AS play_count,
-          COUNT(DISTINCT t.id) AS track_count,
-          MAX(t.cover_data_url) AS cover_data_url
+          COUNT(DISTINCT t.id) AS track_count
         FROM play_events pe
         INNER JOIN tracks t ON t.id = pe.track_id
         WHERE t.missing = 0 AND pe.played_at >= ?
@@ -945,13 +1055,17 @@ export function getLibraryStats(period: StatsPeriod = 'total'): LibraryStatsSumm
         LIMIT 10
       `)
       .all(cutoffIso) as Array<Record<string, unknown>>;
-    topAlbums = topAlbumRows.map((r) => ({
-      album: String(r.album),
-      artist: String(r.artist),
-      play_count: Number(r.play_count),
-      track_count: Number(r.track_count),
-      cover_data_url: r.cover_data_url ? String(r.cover_data_url) : null,
-    }));
+    topAlbums = topAlbumRows.map((r) => {
+      const albumName = String(r.album);
+      const covRow = albumCoverStmt.get(albumName) as { cover_data_url?: string | null } | undefined;
+      return {
+        album: albumName,
+        artist: String(r.artist),
+        play_count: Number(r.play_count),
+        track_count: Number(r.track_count),
+        cover_data_url: covRow?.cover_data_url ? String(covRow.cover_data_url) : null,
+      };
+    });
 
     const topArtistRows = db
       .prepare(`

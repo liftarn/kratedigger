@@ -505,6 +505,12 @@ public sealed record SmartPlaylistCounts(
     int Loved
 );
 
+public sealed record LibraryQuerySummary(
+    int TotalCount,
+    double TotalDurationSeconds,
+    string FormatsSummary
+);
+
 public sealed record TrackFingerprint(
     string FilePath,
     long FileMtimeUtcTicks,
@@ -566,6 +572,14 @@ public sealed class AlbumStatItem
             }
             return _coverBitmap;
         }
+    }
+
+    public void PredecodeCover()
+    {
+        if (_coverDecoded) return;
+        _coverDecoded = true;
+        _coverBitmap = FormatHelpers.DecodeBitmap(CoverArtBytes, 160);
+        CoverArtBytes = null;
     }
 
     public bool HasCoverBitmap => CoverBitmap is not null;

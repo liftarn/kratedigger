@@ -193,6 +193,13 @@ public sealed class DatabaseService
             INSERT OR IGNORE INTO scrobble_providers (id, display_name) VALUES ('LastFm', 'Last.fm');
             INSERT OR IGNORE INTO scrobble_providers (id, display_name) VALUES ('LibreFm', 'Libre.fm');
             INSERT OR IGNORE INTO scrobble_providers (id, display_name) VALUES ('ListenBrainz', 'ListenBrainz');
+
+            CREATE INDEX IF NOT EXISTS idx_tracks_missing_play ON tracks(missing, play_count);
+            CREATE INDEX IF NOT EXISTS idx_tracks_last_played ON tracks(last_played_at);
+            CREATE INDEX IF NOT EXISTS idx_tracks_liked ON tracks(is_liked);
+            CREATE INDEX IF NOT EXISTS idx_tracks_artist_album ON tracks(artist, album);
+            CREATE INDEX IF NOT EXISTS idx_play_events_played_at ON play_events(played_at);
+            CREATE INDEX IF NOT EXISTS idx_play_events_track_id ON play_events(track_id);
         ";
         cmd.ExecuteNonQuery();
 
@@ -426,25 +433,33 @@ public sealed class DatabaseService
         return new SyncSummary(added, updated, restored, markedMissing, unchanged);
     }
 
-    public SmartPlaylistCounts GetSmartCounts()
+    public SmartPlaylistCounts GetSmartCounts(long? preserveNeverPlayedId = null)
     {
+        var preserveId = preserveNeverPlayedId ?? -1L;
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             SELECT
                 COUNT(*) FILTER (WHERE missing = 0) AS library_count,
-                COUNT(*) FILTER (WHERE missing = 0 AND play_count = 0) AS never_played,
+                COUNT(*) FILTER (
+                    WHERE missing = 0
+                      AND (
+                          play_count = 0
+                          OR (id = $preserveId AND id IN (SELECT track_id FROM never_played_selection))
+                      )
+                ) AS never_played,
                 COUNT(*) FILTER (WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL) AS forgotten,
                 COUNT(*) FILTER (WHERE missing = 0 AND last_played_at IS NOT NULL) AS recently_played,
                 COUNT(*) FILTER (WHERE missing = 0 AND is_liked = 1) AS loved
             FROM tracks";
+        cmd.Parameters.AddWithValue("$preserveId", preserveId);
 
         using var r = cmd.ExecuteReader();
         if (r.Read())
         {
             var neverPlayed = Math.Min(20, r.GetInt32(1));
             var forgotten = Math.Min(20, r.GetInt32(2));
-            var recent = Math.Min(100, r.GetInt32(3));
+            var recent = Math.Min(20, r.GetInt32(3));
             return new SmartPlaylistCounts(
                 r.GetInt32(0),
                 neverPlayed,
@@ -455,9 +470,18 @@ public sealed class DatabaseService
         return new SmartPlaylistCounts(0, 0, 0, 0, 0);
     }
 
-    private static void SyncNeverPlayedSelection(SqliteConnection conn, SqliteTransaction? tx = null)
+    public void SyncNeverPlayedSelection(long? preserveTrackId = null)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+        SyncNeverPlayedSelection(conn, tx, preserveTrackId);
+        tx.Commit();
+    }
+
+    private static void SyncNeverPlayedSelection(SqliteConnection conn, SqliteTransaction? tx = null, long? preserveTrackId = null)
     {
         const int targetCount = 20;
+        var preserveId = preserveTrackId ?? -1L;
 
         using (var del = conn.CreateCommand())
         {
@@ -465,8 +489,9 @@ public sealed class DatabaseService
             del.CommandText = @"
                 DELETE FROM never_played_selection
                 WHERE track_id NOT IN (
-                    SELECT id FROM tracks WHERE missing = 0 AND play_count = 0
+                    SELECT id FROM tracks WHERE missing = 0 AND (play_count = 0 OR id = $preserveId)
                 )";
+            del.Parameters.AddWithValue("$preserveId", preserveId);
             del.ExecuteNonQuery();
         }
 
@@ -707,7 +732,8 @@ public sealed class DatabaseService
         NavDestinationKind dest,
         SmartPlaylistType smartType,
         long? playlistId,
-        string? searchQuery = null)
+        string? searchQuery = null,
+        long? preserveNeverPlayedId = null)
     {
         var list = new List<byte[]>(4);
         if (dest == NavDestinationKind.Library || dest == NavDestinationKind.Statistics || dest == NavDestinationKind.Settings)
@@ -740,8 +766,10 @@ public sealed class DatabaseService
         }
         else if (smartType == SmartPlaylistType.NeverPlayed)
         {
-            SyncNeverPlayedSelection(conn);
-            var whereClause = "t.missing = 0 AND t.play_count = 0 AND t.cover_art IS NOT NULL AND length(t.cover_art) > 0";
+            SyncNeverPlayedSelection(conn, null, preserveNeverPlayedId);
+            var preserveId = preserveNeverPlayedId ?? -1L;
+            cmd.Parameters.AddWithValue("$preserveId", preserveId);
+            var whereClause = "t.missing = 0 AND (t.play_count = 0 OR t.id = $preserveId) AND t.cover_art IS NOT NULL AND length(t.cover_art) > 0";
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
                 whereClause += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
@@ -818,20 +846,74 @@ public sealed class DatabaseService
         return list;
     }
 
+    public LibraryQuerySummary GetLibraryQuerySummary(string? searchQuery = null)
+    {
+        using var conn = OpenConnection();
+        var whereClause = "missing = 0";
+        var hasSearch = !string.IsNullOrWhiteSpace(searchQuery);
+        if (hasSearch)
+        {
+            whereClause += " AND (title LIKE $q OR artist LIKE $q OR album LIKE $q)";
+        }
+
+        int totalCount = 0;
+        double totalDuration = 0;
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $@"
+                SELECT COUNT(*), COALESCE(SUM(duration_sec), 0)
+                FROM tracks
+                WHERE {whereClause}";
+            if (hasSearch) cmd.Parameters.AddWithValue("$q", $"%{searchQuery!.Trim()}%");
+            using var r = cmd.ExecuteReader();
+            if (r.Read())
+            {
+                totalCount = r.GetInt32(0);
+                totalDuration = r.GetDouble(1);
+            }
+        }
+
+        var formats = new List<string>();
+        using (var fmtCmd = conn.CreateCommand())
+        {
+            fmtCmd.CommandText = $@"
+                SELECT DISTINCT format
+                FROM tracks
+                WHERE {whereClause}
+                ORDER BY format ASC";
+            if (hasSearch) fmtCmd.Parameters.AddWithValue("$q", $"%{searchQuery!.Trim()}%");
+            using var r = fmtCmd.ExecuteReader();
+            while (r.Read())
+            {
+                if (!r.IsDBNull(0))
+                {
+                    var fmt = r.GetString(0).Trim().ToUpperInvariant();
+                    if (!string.IsNullOrEmpty(fmt)) formats.Add(fmt);
+                }
+            }
+        }
+
+        return new LibraryQuerySummary(totalCount, totalDuration, string.Join(" / ", formats));
+    }
+
     public List<TrackItem> GetTracks(
         SmartPlaylistType playlistType,
         string? searchQuery = null,
         SortColumn sortColumn = SortColumn.Default,
-        bool sortAsc = true)
+        bool sortAsc = true,
+        int? limit = null,
+        long? preserveNeverPlayedId = null)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
 
         if (playlistType == SmartPlaylistType.NeverPlayed)
         {
-            SyncNeverPlayedSelection(conn);
+            SyncNeverPlayedSelection(conn, null, preserveNeverPlayedId);
+            var preserveId = preserveNeverPlayedId ?? -1L;
+            cmd.Parameters.AddWithValue("$preserveId", preserveId);
 
-            var npWhere = "t.missing = 0 AND t.play_count = 0";
+            var npWhere = "t.missing = 0 AND (t.play_count = 0 OR t.id = $preserveId)";
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
                 npWhere += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
@@ -891,6 +973,40 @@ public sealed class DatabaseService
             return ftList;
         }
 
+        if (playlistType == SmartPlaylistType.RecentlyPlayed)
+        {
+            var rpWhere = "1 = 1";
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                rpWhere = "(title LIKE $q OR artist LIKE $q OR album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+
+            var rpOrder = ResolveOrderBy(sortColumn, sortAsc, "last_played_at DESC");
+            cmd.CommandText = $@"
+                SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
+                       track_number, duration_sec, format, sample_rate, bit_depth, COALESCE(length(cover_art), 0),
+                       is_liked, play_count, last_played_at, missing,
+                       mbid_recording, mbid_release, mbid_artist, COALESCE(needs_enrichment, 0)
+                FROM (
+                    SELECT *
+                    FROM tracks
+                    WHERE missing = 0 AND last_played_at IS NOT NULL
+                    ORDER BY last_played_at DESC
+                    LIMIT 20
+                )
+                WHERE {rpWhere}
+                ORDER BY {rpOrder}";
+
+            var rpList = new List<TrackItem>(20);
+            using var rpr = cmd.ExecuteReader();
+            while (rpr.Read())
+            {
+                rpList.Add(ReadTrackRow(rpr, hasInlineCoverBlob: false));
+            }
+            return rpList;
+        }
+
         var whereClause = playlistType switch
         {
             SmartPlaylistType.ForgottenTracks => "missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL",
@@ -908,7 +1024,13 @@ public sealed class DatabaseService
         };
 
         var orderClause = ResolveOrderBy(sortColumn, sortAsc, defaultOrder);
-        var limitClause = playlistType == SmartPlaylistType.RecentlyPlayed ? "LIMIT 100" : "";
+        var limitClause = playlistType == SmartPlaylistType.RecentlyPlayed
+            ? "LIMIT 20"
+            : (playlistType == SmartPlaylistType.Library && limit.HasValue && limit.Value > 0 ? "LIMIT $limit" : "");
+        if (playlistType == SmartPlaylistType.Library && limit.HasValue && limit.Value > 0)
+        {
+            cmd.Parameters.AddWithValue("$limit", limit.Value);
+        }
 
         if (!string.IsNullOrWhiteSpace(searchQuery))
         {
@@ -1050,7 +1172,7 @@ public sealed class DatabaseService
         cmd.ExecuteNonQuery();
     }
 
-    public void RecordPlay(long trackId, double listenedSeconds)
+    public void RecordPlay(long trackId, double listenedSeconds, bool deferNeverPlayedRemoval = false)
     {
         var now = DateTimeOffset.UtcNow.ToString("O");
         using var conn = OpenConnection();
@@ -1080,7 +1202,7 @@ public sealed class DatabaseService
             ins.ExecuteNonQuery();
         }
 
-        SyncNeverPlayedSelection(conn, tx);
+        SyncNeverPlayedSelection(conn, tx, deferNeverPlayedRemoval ? trackId : null);
         SyncForgottenSelection(conn, tx, trackId);
 
         tx.Commit();
@@ -1179,7 +1301,7 @@ public sealed class DatabaseService
             using (var alCmd = conn.CreateCommand())
             {
                 alCmd.CommandText = @"
-                    SELECT album, artist, SUM(play_count) AS plays, MAX(cover_art) AS cover_art
+                    SELECT album, artist, SUM(play_count) AS plays
                     FROM tracks
                     WHERE missing = 0 AND play_count > 0
                     GROUP BY album, artist
@@ -1194,9 +1316,25 @@ public sealed class DatabaseService
                         Rank = rank++,
                         Album = r.GetString(0),
                         Artist = r.GetString(1),
-                        PlayCount = r.GetInt32(2),
-                        CoverArtBytes = r.IsDBNull(3) ? null : (byte[])r[3]
+                        PlayCount = r.GetInt32(2)
                     });
+                }
+            }
+
+            foreach (var albumItem in summary.TopAlbums)
+            {
+                using var coverCmd = conn.CreateCommand();
+                coverCmd.CommandText = @"
+                    SELECT cover_art
+                    FROM tracks
+                    WHERE missing = 0 AND album = $album AND artist = $artist
+                      AND cover_art IS NOT NULL AND length(cover_art) > 0
+                    LIMIT 1";
+                coverCmd.Parameters.AddWithValue("$album", albumItem.Album);
+                coverCmd.Parameters.AddWithValue("$artist", albumItem.Artist);
+                if (coverCmd.ExecuteScalar() is byte[] bytes && bytes.Length > 0)
+                {
+                    albumItem.CoverArtBytes = bytes;
                 }
             }
 
@@ -1204,7 +1342,7 @@ public sealed class DatabaseService
             {
                 tCmd.CommandText = @"
                     SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
-                           track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
+                           track_number, duration_sec, format, sample_rate, bit_depth, COALESCE(length(cover_art), 0),
                            is_liked, play_count, last_played_at, missing,
                            mbid_recording, mbid_release, mbid_artist, COALESCE(needs_enrichment, 0)
                     FROM tracks
@@ -1215,7 +1353,7 @@ public sealed class DatabaseService
                 int rank = 1;
                 while (r.Read())
                 {
-                    var item = ReadTrackRow(r, hasInlineCoverBlob: true);
+                    var item = ReadTrackRow(r, hasInlineCoverBlob: false);
                     item.IndexNumber = rank++;
                     summary.TopTracks.Add(item);
                 }
@@ -1251,7 +1389,7 @@ public sealed class DatabaseService
             using (var alCmd = conn.CreateCommand())
             {
                 alCmd.CommandText = @"
-                    SELECT t.album, t.artist, COUNT(pe.id) AS plays, MAX(t.cover_art) AS cover_art
+                    SELECT t.album, t.artist, COUNT(pe.id) AS plays
                     FROM play_events pe
                     JOIN tracks t ON t.id = pe.track_id
                     WHERE t.missing = 0 AND pe.played_at >= $cutoff
@@ -1268,9 +1406,25 @@ public sealed class DatabaseService
                         Rank = rank++,
                         Album = r.GetString(0),
                         Artist = r.GetString(1),
-                        PlayCount = r.GetInt32(2),
-                        CoverArtBytes = r.IsDBNull(3) ? null : (byte[])r[3]
+                        PlayCount = r.GetInt32(2)
                     });
+                }
+            }
+
+            foreach (var albumItem in summary.TopAlbums)
+            {
+                using var coverCmd = conn.CreateCommand();
+                coverCmd.CommandText = @"
+                    SELECT cover_art
+                    FROM tracks
+                    WHERE missing = 0 AND album = $album AND artist = $artist
+                      AND cover_art IS NOT NULL AND length(cover_art) > 0
+                    LIMIT 1";
+                coverCmd.Parameters.AddWithValue("$album", albumItem.Album);
+                coverCmd.Parameters.AddWithValue("$artist", albumItem.Artist);
+                if (coverCmd.ExecuteScalar() is byte[] bytes && bytes.Length > 0)
+                {
+                    albumItem.CoverArtBytes = bytes;
                 }
             }
 
@@ -1278,21 +1432,26 @@ public sealed class DatabaseService
             {
                 tCmd.CommandText = @"
                     SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
-                           t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, t.cover_art,
-                           t.is_liked, COUNT(pe.id) AS period_plays, MAX(pe.played_at) AS last_ev, t.missing,
+                           t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, COALESCE(length(t.cover_art), 0),
+                           t.is_liked, agg.period_plays, agg.last_ev, t.missing,
                            t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
-                    FROM play_events pe
-                    JOIN tracks t ON t.id = pe.track_id
-                    WHERE t.missing = 0 AND pe.played_at >= $cutoff
-                    GROUP BY t.id
-                    ORDER BY period_plays DESC, last_ev DESC
-                    LIMIT 10";
+                    FROM (
+                        SELECT pe.track_id, COUNT(*) AS period_plays, MAX(pe.played_at) AS last_ev
+                        FROM play_events pe
+                        JOIN tracks tr ON tr.id = pe.track_id
+                        WHERE tr.missing = 0 AND pe.played_at >= $cutoff
+                        GROUP BY pe.track_id
+                        ORDER BY period_plays DESC, last_ev DESC
+                        LIMIT 10
+                    ) agg
+                    JOIN tracks t ON t.id = agg.track_id
+                    ORDER BY agg.period_plays DESC, agg.last_ev DESC";
                 tCmd.Parameters.AddWithValue("$cutoff", cutoffIso);
                 using var r = tCmd.ExecuteReader();
                 int rank = 1;
                 while (r.Read())
                 {
-                    var item = ReadTrackRow(r, hasInlineCoverBlob: true);
+                    var item = ReadTrackRow(r, hasInlineCoverBlob: false);
                     item.IndexNumber = rank++;
                     summary.TopTracks.Add(item);
                 }
