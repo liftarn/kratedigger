@@ -482,24 +482,35 @@ function syncNeverPlayedSelection(preserveTrackId?: number): void {
       ? preserveTrackId
       : -1;
 
-  db.prepare(`
-    DELETE FROM never_played_selection
-    WHERE track_id NOT IN (
-      SELECT id FROM tracks WHERE missing = 0 AND (play_count = 0 OR id = ?)
-    )
-  `).run(preserveId);
+  const chk = db
+    .prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM never_played_selection) AS total_count,
+        (SELECT COUNT(*)
+         FROM never_played_selection nps
+         JOIN tracks t ON t.id = nps.track_id
+         WHERE t.missing = 0 AND (t.play_count = 0 OR t.id = ?)) AS valid_count
+    `)
+    .get(preserveId) as { total_count: number; valid_count: number };
 
-  const countRow = db
-    .prepare('SELECT COUNT(*) AS count FROM never_played_selection')
-    .get() as { count: number };
-  const currentCount = Number(countRow?.count ?? 0);
+  let currentCount = Number(chk?.total_count ?? 0);
+  const validCount = Number(chk?.valid_count ?? 0);
+
+  if (currentCount === validCount && currentCount === targetCount) {
+    return;
+  }
+
+  if (currentCount > validCount) {
+    db.prepare(`
+      DELETE FROM never_played_selection
+      WHERE track_id NOT IN (
+        SELECT id FROM tracks WHERE missing = 0 AND (play_count = 0 OR id = ?)
+      )
+    `).run(preserveId);
+    currentCount = validCount;
+  }
 
   if (currentCount < targetCount) {
-    const maxRow = db
-      .prepare('SELECT COALESCE(MAX(position), -1) AS max_pos FROM never_played_selection')
-      .get() as { max_pos: number };
-    let nextPos = Number(maxRow?.max_pos ?? -1) + 1;
-
     const candidates = db
       .prepare(`
         SELECT id
@@ -511,11 +522,18 @@ function syncNeverPlayedSelection(preserveTrackId?: number): void {
       `)
       .all(targetCount - currentCount) as Array<{ id: number }>;
 
-    const insertStmt = db.prepare(
-      'INSERT OR IGNORE INTO never_played_selection (track_id, position) VALUES (?, ?)'
-    );
-    for (const row of candidates) {
-      insertStmt.run(Number(row.id), nextPos++);
+    if (candidates.length > 0) {
+      const maxRow = db
+        .prepare('SELECT COALESCE(MAX(position), -1) AS max_pos FROM never_played_selection')
+        .get() as { max_pos: number };
+      let nextPos = Number(maxRow?.max_pos ?? -1) + 1;
+
+      const insertStmt = db.prepare(
+        'INSERT OR IGNORE INTO never_played_selection (track_id, position) VALUES (?, ?)'
+      );
+      for (const row of candidates) {
+        insertStmt.run(Number(row.id), nextPos++);
+      }
     }
   } else if (currentCount > targetCount) {
     db.prepare(`
@@ -529,6 +547,25 @@ function syncNeverPlayedSelection(preserveTrackId?: number): void {
 
 function syncForgottenSelection(excludeTrackId?: number): void {
   const targetCount = 20;
+
+  if (typeof excludeTrackId !== 'number' || !Number.isFinite(excludeTrackId)) {
+    const chk = db
+      .prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM forgotten_selection) AS total_count,
+          (SELECT COUNT(*)
+           FROM forgotten_selection fs
+           JOIN tracks t ON t.id = fs.track_id
+           WHERE t.missing = 0 AND t.play_count > 0 AND t.last_played_at IS NOT NULL) AS valid_count
+      `)
+      .get() as { total_count: number; valid_count: number };
+    if (
+      Number(chk?.total_count ?? 0) === targetCount &&
+      Number(chk?.valid_count ?? 0) === targetCount
+    ) {
+      return;
+    }
+  }
 
   if (typeof excludeTrackId === 'number' && Number.isFinite(excludeTrackId)) {
     db.prepare(`

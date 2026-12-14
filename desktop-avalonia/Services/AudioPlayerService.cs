@@ -53,41 +53,56 @@ public sealed class AudioPlayerService : IDisposable
 
     private void TryInitializeDevice()
     {
-        if (_engine is not null && _playbackDevice is not null) return;
-
-        try
+        lock (_sync)
         {
-            _engine ??= new MiniAudioEngine();
-            var defaultDevice = _engine.PlaybackDevices.Length > 0
-                ? _engine.PlaybackDevices.FirstOrDefault(d => d.IsDefault)
-                : default;
+            if (_engine is not null && _playbackDevice is not null) return;
 
-            _playbackDevice ??= _engine.InitializePlaybackDevice(
-                defaultDevice.Id != nint.Zero ? defaultDevice : null,
-                SoundFlowFormat.DvdHq);
-
-            if (!_playbackDevice.IsRunning)
+            try
             {
-                _playbackDevice.Start();
+                _engine ??= new MiniAudioEngine();
+                var defaultDevice = _engine.PlaybackDevices.Length > 0
+                    ? _engine.PlaybackDevices.FirstOrDefault(d => d.IsDefault)
+                    : default;
+
+                _playbackDevice ??= _engine.InitializePlaybackDevice(
+                    defaultDevice.Id != nint.Zero ? defaultDevice : null,
+                    SoundFlowFormat.DvdHq);
+
+                if (!_playbackDevice.IsRunning)
+                {
+                    _playbackDevice.Start();
+                }
             }
-        }
-        catch
-        {
-            // Device will be retried when playback is explicitly requested
+            catch
+            {
+                // Device will be retried when playback is explicitly requested
+            }
         }
     }
 
-    public void PlayTrack(TrackItem track)
+    public System.Threading.Tasks.Task PlayTrackAsync(TrackItem track, System.Threading.CancellationToken ct = default)
+        => System.Threading.Tasks.Task.Run(() => PlayTrack(track, ct), ct);
+
+    public System.Threading.Tasks.Task StopAsync()
+        => System.Threading.Tasks.Task.Run(Stop);
+
+    public void PlayTrack(TrackItem track, System.Threading.CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath))
         {
             throw new FileNotFoundException($"Audio file not found: {track.FilePath}", track.FilePath);
         }
 
+        ct.ThrowIfCancellationRequested();
         Stop();
 
         lock (_sync)
         {
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
             try
             {
                 _engine ??= new MiniAudioEngine();
@@ -123,6 +138,12 @@ public sealed class AudioPlayerService : IDisposable
 
                 _playbackDevice.MasterMixer.AddComponent(_player);
 
+                if (ct.IsCancellationRequested)
+                {
+                    CleanupCurrentPlaybackLocked();
+                    return;
+                }
+
                 CurrentTrack = track;
                 DurationSeconds = _player.Duration > 0 ? _player.Duration : track.DurationSeconds;
                 PositionSeconds = 0;
@@ -151,13 +172,22 @@ public sealed class AudioPlayerService : IDisposable
         _pollTimer.Stop();
 
         var track = CurrentTrack;
-        if (track is not null && !_scrobbleTriggered && _accumulatedListenSeconds >= 5.0)
+        var shouldTriggerScrobble = track is not null && !_scrobbleTriggered && _accumulatedListenSeconds >= 5.0;
+        var listened = _accumulatedListenSeconds;
+        if (shouldTriggerScrobble)
         {
             _scrobbleTriggered = true;
-            TrackThresholdReached?.Invoke(track, _accumulatedListenSeconds);
         }
 
-        TrackEnded?.Invoke();
+        // Dispatch off SoundFlow's audio callback thread so DB/UI work cannot deadlock Stop()/RemoveComponent.
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            if (shouldTriggerScrobble && track is not null)
+            {
+                TrackThresholdReached?.Invoke(track, listened);
+            }
+            TrackEnded?.Invoke();
+        });
     }
 
     public void TogglePlayPause()
@@ -282,7 +312,8 @@ public sealed class AudioPlayerService : IDisposable
         if (!_scrobbleTriggered && _accumulatedListenSeconds >= threshold)
         {
             _scrobbleTriggered = true;
-            TrackThresholdReached?.Invoke(track, _accumulatedListenSeconds);
+            var listened = _accumulatedListenSeconds;
+            _ = System.Threading.Tasks.Task.Run(() => TrackThresholdReached?.Invoke(track, listened));
         }
     }
 

@@ -56,6 +56,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _searchDebounceCts;
     private CancellationTokenSource? _tracksLoadCts;
     private CancellationTokenSource? _statsLoadCts;
+    private CancellationTokenSource? _playRequestCts;
     private readonly Dictionary<ScrobbleProviderKind, CancellationTokenSource> _authPollTokens = new();
 
     private long? HeldNeverPlayedTrackIdOrNull
@@ -297,25 +298,34 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 Interlocked.Exchange(ref _heldNeverPlayedTrackId, track.Id);
             }
 
-            _db.RecordPlay(track.Id, listened, deferNeverPlayedRemoval: wasUnplayed);
+            var dynamicMode = _activeDynamicSmartPlaylist;
+            var thresholdData = await Task.Run(() =>
+            {
+                _db.RecordPlay(track.Id, listened, deferNeverPlayedRemoval: wasUnplayed);
+                var counts = _db.GetSmartCounts(HeldNeverPlayedTrackIdOrNull);
+                List<TrackItem>? forgottenRows = dynamicMode == SmartPlaylistType.ForgottenTracks
+                    ? _db.GetTracks(SmartPlaylistType.ForgottenTracks)
+                    : null;
+                return (counts, forgottenRows);
+            });
 
             Dispatcher.UIThread.Post(() =>
             {
                 if (_disposed) return;
                 ScrobbledThisPlay = true;
                 ScrobbleProgressLabel = "Recorded";
-                RefreshCounts();
+                ApplyCounts(thresholdData.counts);
                 if (CurrentTrack?.Id == track.Id)
                 {
                     CurrentTrack.PlayCount++;
                     CurrentTrack.LastPlayedAt = DateTimeOffset.UtcNow;
                 }
-                if (_activeDynamicSmartPlaylist == SmartPlaylistType.ForgottenTracks)
+                if (thresholdData.forgottenRows is not null &&
+                    _activeDynamicSmartPlaylist == SmartPlaylistType.ForgottenTracks)
                 {
-                    var latestSelection = _db.GetTracks(SmartPlaylistType.ForgottenTracks);
                     var existingIds = new HashSet<long>(_playQueue.Select(t => t.Id));
                     var added = false;
-                    foreach (var nextTrack in latestSelection)
+                    foreach (var nextTrack in thresholdData.forgottenRows)
                     {
                         if (!existingIds.Contains(nextTrack.Id))
                         {
@@ -341,6 +351,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             });
 
             var sent = await _scrobbler.ScrobbleTrackAsync(track);
+            var queueSnapshot = ActiveDestinationKind == NavDestinationKind.Settings
+                ? await Task.Run(() => _db.GetScrobbleQueue(50))
+                : null;
             Dispatcher.UIThread.Post(() =>
             {
                 if (_disposed) return;
@@ -348,9 +361,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     ShowToast($"Scrobbled \"{track.Title}\" ({string.Join(", ", sent)}).", success: true);
                 }
-                if (ActiveDestinationKind == NavDestinationKind.Settings)
+                if (queueSnapshot is not null && ActiveDestinationKind == NavDestinationKind.Settings)
                 {
-                    RefreshScrobbleQueue();
+                    ApplyScrobbleQueue(queueSnapshot);
                 }
             });
         };
@@ -1612,6 +1625,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _enrichmentCts?.Cancel();
         _tracksLoadCts?.Cancel();
         _statsLoadCts?.Cancel();
+        _playRequestCts?.Cancel();
         _player.Stop();
         _scanner.StopWatching();
         _playQueue.Clear();
@@ -1724,6 +1738,12 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public async Task PlayTrackWithQueueAsync(TrackItem track, List<TrackItem>? queue = null)
     {
+        _playRequestCts?.Cancel();
+        _playRequestCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _playRequestCts = cts;
+        var token = cts.Token;
+
         if (queue is not null && queue.Count > 0)
         {
             _playQueue = [.. queue];
@@ -1738,11 +1758,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             await FinalizeHeldNeverPlayedTrackAsync(
                 appendToDynamicQueue: _activeDynamicSmartPlaylist == SmartPlaylistType.NeverPlayed);
+            if (token.IsCancellationRequested || _disposed) return;
         }
 
         try
         {
-            _player.PlayTrack(track);
+            await _player.PlayTrackAsync(track, token);
+            if (token.IsCancellationRequested || _disposed) return;
+
             _isSyncingPosition = true;
             CurrentTrack = track;
             PositionSeconds = 0;
@@ -1752,10 +1775,18 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             ScrobbledThisPlay = false;
             ScrobbleProgressLabel = "Scrobble 0%";
             IsPlaying = true;
-            await _scrobbler.SendNowPlayingAsync(track);
+            _ = Task.Run(async () =>
+            {
+                try { await _scrobbler.SendNowPlayingAsync(track); } catch { /* Non-fatal */ }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer play request
         }
         catch (Exception ex)
         {
+            if (token.IsCancellationRequested || _disposed) return;
             IsPlaying = false;
             ShowToast(ex.Message, error: true);
         }
@@ -2123,6 +2154,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _tracksLoadCts?.Dispose();
         _statsLoadCts?.Cancel();
         _statsLoadCts?.Dispose();
+        _playRequestCts?.Cancel();
+        _playRequestCts?.Dispose();
         _enrichmentCts?.Cancel();
         _enrichmentCts?.Dispose();
         _toastCts?.Cancel();

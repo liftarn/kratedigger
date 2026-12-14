@@ -483,8 +483,33 @@ public sealed class DatabaseService
         const int targetCount = 20;
         var preserveId = preserveTrackId ?? -1L;
 
-        using (var del = conn.CreateCommand())
+        int existingCount;
+        int validCount;
+        using (var chk = conn.CreateCommand())
         {
+            chk.Transaction = tx;
+            chk.CommandText = @"
+                SELECT
+                    (SELECT COUNT(*) FROM never_played_selection),
+                    (SELECT COUNT(*)
+                     FROM never_played_selection nps
+                     JOIN tracks t ON t.id = nps.track_id
+                     WHERE t.missing = 0 AND (t.play_count = 0 OR t.id = $preserveId))";
+            chk.Parameters.AddWithValue("$preserveId", preserveId);
+            using var r = chk.ExecuteReader();
+            r.Read();
+            existingCount = r.GetInt32(0);
+            validCount = r.GetInt32(1);
+        }
+
+        if (existingCount == validCount && existingCount == targetCount)
+        {
+            return;
+        }
+
+        if (existingCount > validCount)
+        {
+            using var del = conn.CreateCommand();
             del.Transaction = tx;
             del.CommandText = @"
                 DELETE FROM never_played_selection
@@ -493,27 +518,12 @@ public sealed class DatabaseService
                 )";
             del.Parameters.AddWithValue("$preserveId", preserveId);
             del.ExecuteNonQuery();
+            existingCount = validCount;
         }
 
-        int currentCount;
-        using (var cnt = conn.CreateCommand())
+        if (existingCount < targetCount)
         {
-            cnt.Transaction = tx;
-            cnt.CommandText = "SELECT COUNT(*) FROM never_played_selection";
-            currentCount = Convert.ToInt32(cnt.ExecuteScalar());
-        }
-
-        if (currentCount < targetCount)
-        {
-            int nextPos;
-            using (var maxCmd = conn.CreateCommand())
-            {
-                maxCmd.Transaction = tx;
-                maxCmd.CommandText = "SELECT COALESCE(MAX(position), -1) FROM never_played_selection";
-                nextPos = Convert.ToInt32(maxCmd.ExecuteScalar()) + 1;
-            }
-
-            var candidateIds = new List<long>(targetCount - currentCount);
+            var candidateIds = new List<long>(targetCount - existingCount);
             using (var pick = conn.CreateCommand())
             {
                 pick.Transaction = tx;
@@ -524,7 +534,7 @@ public sealed class DatabaseService
                       AND id NOT IN (SELECT track_id FROM never_played_selection)
                     ORDER BY RANDOM()
                     LIMIT $needed";
-                pick.Parameters.AddWithValue("$needed", targetCount - currentCount);
+                pick.Parameters.AddWithValue("$needed", targetCount - existingCount);
                 using var r = pick.ExecuteReader();
                 while (r.Read())
                 {
@@ -532,17 +542,28 @@ public sealed class DatabaseService
                 }
             }
 
-            foreach (var id in candidateIds)
+            if (candidateIds.Count > 0)
             {
-                using var ins = conn.CreateCommand();
-                ins.Transaction = tx;
-                ins.CommandText = "INSERT OR IGNORE INTO never_played_selection (track_id, position) VALUES ($id, $pos)";
-                ins.Parameters.AddWithValue("$id", id);
-                ins.Parameters.AddWithValue("$pos", nextPos++);
-                ins.ExecuteNonQuery();
+                int nextPos;
+                using (var maxCmd = conn.CreateCommand())
+                {
+                    maxCmd.Transaction = tx;
+                    maxCmd.CommandText = "SELECT COALESCE(MAX(position), -1) FROM never_played_selection";
+                    nextPos = Convert.ToInt32(maxCmd.ExecuteScalar()) + 1;
+                }
+
+                foreach (var id in candidateIds)
+                {
+                    using var ins = conn.CreateCommand();
+                    ins.Transaction = tx;
+                    ins.CommandText = "INSERT OR IGNORE INTO never_played_selection (track_id, position) VALUES ($id, $pos)";
+                    ins.Parameters.AddWithValue("$id", id);
+                    ins.Parameters.AddWithValue("$pos", nextPos++);
+                    ins.ExecuteNonQuery();
+                }
             }
         }
-        else if (currentCount > targetCount)
+        else if (existingCount > targetCount)
         {
             using var trim = conn.CreateCommand();
             trim.Transaction = tx;
@@ -559,6 +580,24 @@ public sealed class DatabaseService
     private static void SyncForgottenSelection(SqliteConnection conn, SqliteTransaction? tx = null, long? excludeTrackId = null)
     {
         const int targetCount = 20;
+
+        if (!excludeTrackId.HasValue)
+        {
+            using var chk = conn.CreateCommand();
+            chk.Transaction = tx;
+            chk.CommandText = @"
+                SELECT
+                    (SELECT COUNT(*) FROM forgotten_selection),
+                    (SELECT COUNT(*)
+                     FROM forgotten_selection fs
+                     JOIN tracks t ON t.id = fs.track_id
+                     WHERE t.missing = 0 AND t.play_count > 0 AND t.last_played_at IS NOT NULL)";
+            using var r = chk.ExecuteReader();
+            if (r.Read() && r.GetInt32(0) == targetCount && r.GetInt32(1) == targetCount)
+            {
+                return;
+            }
+        }
 
         using (var del = conn.CreateCommand())
         {
@@ -594,14 +633,6 @@ public sealed class DatabaseService
 
         if (currentCount < targetCount)
         {
-            int nextPos;
-            using (var maxCmd = conn.CreateCommand())
-            {
-                maxCmd.Transaction = tx;
-                maxCmd.CommandText = "SELECT COALESCE(MAX(position), -1) FROM forgotten_selection";
-                nextPos = Convert.ToInt32(maxCmd.ExecuteScalar()) + 1;
-            }
-
             var candidateIds = new List<long>(targetCount - currentCount);
             using (var pick = conn.CreateCommand())
             {
@@ -628,14 +659,25 @@ public sealed class DatabaseService
                 }
             }
 
-            foreach (var id in candidateIds)
+            if (candidateIds.Count > 0)
             {
-                using var ins = conn.CreateCommand();
-                ins.Transaction = tx;
-                ins.CommandText = "INSERT OR IGNORE INTO forgotten_selection (track_id, position) VALUES ($id, $pos)";
-                ins.Parameters.AddWithValue("$id", id);
-                ins.Parameters.AddWithValue("$pos", nextPos++);
-                ins.ExecuteNonQuery();
+                int nextPos;
+                using (var maxCmd = conn.CreateCommand())
+                {
+                    maxCmd.Transaction = tx;
+                    maxCmd.CommandText = "SELECT COALESCE(MAX(position), -1) FROM forgotten_selection";
+                    nextPos = Convert.ToInt32(maxCmd.ExecuteScalar()) + 1;
+                }
+
+                foreach (var id in candidateIds)
+                {
+                    using var ins = conn.CreateCommand();
+                    ins.Transaction = tx;
+                    ins.CommandText = "INSERT OR IGNORE INTO forgotten_selection (track_id, position) VALUES ($id, $pos)";
+                    ins.Parameters.AddWithValue("$id", id);
+                    ins.Parameters.AddWithValue("$pos", nextPos++);
+                    ins.ExecuteNonQuery();
+                }
             }
         }
         else if (currentCount > targetCount)
