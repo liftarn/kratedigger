@@ -1,4 +1,5 @@
-import { X } from 'lucide-react';
+import { GripVertical, X } from 'lucide-react';
+import { useState } from 'react';
 import { formatDuration, formatExactTimestamp } from '../lib/formatters.ts';
 import type { TrackRecord } from '../types/music.ts';
 import { ArtworkThumb } from './ArtworkThumb.tsx';
@@ -9,6 +10,7 @@ interface QueueDrawerProps {
   queue: TrackRecord[];
   currentTrack: TrackRecord | null;
   onSelectTrack: (track: TrackRecord) => void;
+  onReorderQueue: (fromQueueIdx: number, toQueueIdx: number) => void;
 }
 
 export function QueueDrawer({
@@ -17,13 +19,24 @@ export function QueueDrawer({
   queue,
   currentTrack,
   onSelectTrack,
+  onReorderQueue,
 }: QueueDrawerProps) {
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+
   if (!open) return null;
 
   const currentIndex = currentTrack
     ? queue.findIndex((t) => t.id === currentTrack.id)
     : -1;
-  const upNext = currentIndex >= 0 ? queue.slice(currentIndex + 1, currentIndex + 30) : queue.slice(0, 30);
+  const baseIdx = currentIndex >= 0 ? currentIndex + 1 : 0;
+  const upNext =
+    currentIndex >= 0 ? queue.slice(currentIndex + 1, currentIndex + 30) : queue.slice(0, 30);
+
+  const resetDrag = () => {
+    setDragIdx(null);
+    setDragOverIdx(null);
+  };
 
   return (
     <aside className="w-80 shrink-0 border-l border-slate-200/80 dark:border-white/[0.07] bg-slate-50 dark:bg-[#0F111B] flex flex-col overflow-hidden">
@@ -96,34 +109,85 @@ export function QueueDrawer({
             </div>
           ) : (
             <div className="space-y-1">
-              {upNext.map((track, idx) => (
-                <button
-                  key={`${track.id}-${idx}`}
-                  type="button"
-                  onClick={() => onSelectTrack(track)}
-                  className="w-full flex items-center gap-2.5 p-2 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/[0.05] text-left transition-colors"
-                >
-                  <ArtworkThumb
-                    coverDataUrl={track.cover_data_url}
-                    seed={`${track.artist}-${track.album}`}
-                    alt={track.title}
-                    sizeClass="w-8 h-8"
-                    iconSize={14}
-                    roundedClass="rounded-md"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                      {track.title}
+              {upNext.map((track, idx) => {
+                const isDragging = dragIdx === idx;
+                const isDropTarget = dragOverIdx === idx && dragIdx !== null && dragIdx !== idx;
+                const dropBorderClass = isDropTarget
+                  ? dragIdx < idx
+                    ? 'border-b-2 border-b-indigo-500 bg-indigo-500/[0.08]'
+                    : 'border-t-2 border-t-indigo-500 bg-indigo-500/[0.08]'
+                  : 'border border-transparent';
+
+                return (
+                  <div
+                    key={`${track.id}-${idx}`}
+                    draggable={upNext.length > 1}
+                    onDragStart={(e) => {
+                      setDragIdx(idx);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(idx));
+                    }}
+                    onDragOver={(e) => {
+                      if (dragIdx === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverIdx !== idx) {
+                        setDragOverIdx(idx);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const raw = e.dataTransfer.getData('text/plain');
+                      const from = dragIdx ?? (raw !== '' ? Number(raw) : -1);
+                      if (Number.isInteger(from) && from >= 0 && from < upNext.length && from !== idx) {
+                        onReorderQueue(baseIdx + from, baseIdx + idx);
+                      }
+                      resetDrag();
+                    }}
+                    onDragEnd={resetDrag}
+                    onClick={() => onSelectTrack(track)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectTrack(track);
+                      }
+                    }}
+                    className={`group w-full flex items-center gap-2 p-2 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/[0.05] text-left transition-colors cursor-pointer ${dropBorderClass} ${
+                      isDragging ? 'opacity-45' : ''
+                    }`}
+                  >
+                    {upNext.length > 1 && (
+                      <span
+                        className="text-slate-300 dark:text-slate-600 group-hover:text-slate-500 dark:group-hover:text-slate-400 cursor-grab active:cursor-grabbing shrink-0"
+                        title="Drag to reorder"
+                      >
+                        <GripVertical size={13} />
+                      </span>
+                    )}
+                    <ArtworkThumb
+                      coverDataUrl={track.cover_data_url}
+                      seed={`${track.artist}-${track.album}`}
+                      alt={track.title}
+                      sizeClass="w-8 h-8"
+                      iconSize={14}
+                      roundedClass="rounded-md"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {track.title}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {track.artist}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {track.artist}
-                    </div>
+                    <span className="text-[11px] font-mono-tabular text-slate-400 shrink-0">
+                      {formatDuration(track.duration_sec)}
+                    </span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-400 shrink-0">
-                    {formatDuration(track.duration_sec)}
-                  </span>
-                </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -131,3 +195,4 @@ export function QueueDrawer({
     </aside>
   );
 }
+

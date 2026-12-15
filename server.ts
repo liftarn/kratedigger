@@ -30,6 +30,8 @@ import {
   importClementineDatabase,
   removeTrackFromPlaylist,
   removeTrackFromSmartPlaylist,
+  reorderPlaylistTracks,
+  reorderPlaylists,
   recordTrackPlay,
   syncLibraryTracks,
   toggleTrackLike,
@@ -332,6 +334,19 @@ async function startServer() {
     res.status(201).json({ playlist: created });
   });
 
+  app.put('/api/playlists/reorder', (req, res) => {
+    const body = (req.body ?? {}) as { playlistIds?: unknown };
+    if (!Array.isArray(body.playlistIds)) {
+      res.status(400).json({ error: 'playlistIds array is required' });
+      return;
+    }
+    const playlistIds = body.playlistIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    const playlists = reorderPlaylists(playlistIds);
+    res.json({ ok: true, playlists });
+  });
+
   app.delete('/api/playlists/:id', (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) {
@@ -339,6 +354,20 @@ async function startServer() {
       return;
     }
     deletePlaylist(id);
+    res.json({ ok: true });
+  });
+
+  app.put('/api/playlists/:id/tracks/reorder', (req, res) => {
+    const playlistId = Number(req.params.id);
+    const body = (req.body ?? {}) as { trackIds?: unknown };
+    if (!Number.isFinite(playlistId) || !Array.isArray(body.trackIds)) {
+      res.status(400).json({ error: 'Invalid playlist ID or trackIds array' });
+      return;
+    }
+    const trackIds = body.trackIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    reorderPlaylistTracks(playlistId, trackIds);
     res.json({ ok: true });
   });
 

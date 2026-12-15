@@ -132,6 +132,7 @@ public sealed class DatabaseService
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 color_dot TEXT NOT NULL DEFAULT '#6366f1',
+                position INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
 
@@ -224,6 +225,7 @@ public sealed class DatabaseService
         EnsureColumn(conn, "scrobble_queue", "mbid_release", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(conn, "scrobble_queue", "mbid_artist", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(conn, "random_mix_selection", "pending_removal", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "playlists", "position", "INTEGER NOT NULL DEFAULT 0");
 
         using var repairCmd = conn.CreateCommand();
         repairCmd.CommandText = @"
@@ -1433,7 +1435,7 @@ public sealed class DatabaseService
     }
 
     public List<PlaylistItem> GetPlaylists()
-    {
+        {
         var list = new List<PlaylistItem>();
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -1441,7 +1443,7 @@ public sealed class DatabaseService
             SELECT p.id, p.name, p.color_dot,
                    (SELECT COUNT(*) FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = p.id AND t.missing = 0) AS track_count
             FROM playlists p
-            ORDER BY p.id ASC";
+            ORDER BY p.position ASC, p.id ASC";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -1462,8 +1464,8 @@ public sealed class DatabaseService
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
-            INSERT INTO playlists (name, color_dot, created_at)
-            VALUES ($name, $dot, $now);
+            INSERT INTO playlists (name, color_dot, position, created_at)
+            VALUES ($name, $dot, COALESCE((SELECT MAX(position) + 1 FROM playlists), 0), $now);
             SELECT last_insert_rowid();";
         cmd.Parameters.AddWithValue("$name", name.Trim());
         cmd.Parameters.AddWithValue("$dot", colorDot);
@@ -1479,6 +1481,53 @@ public sealed class DatabaseService
         cmd.CommandText = "DELETE FROM playlists WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", playlistId);
         cmd.ExecuteNonQuery();
+    }
+
+    public void ReorderPlaylists(IReadOnlyList<long> playlistIds)
+    {
+        var seen = new HashSet<long>();
+        var orderedIds = new List<long>(playlistIds.Count);
+        foreach (var id in playlistIds)
+        {
+            if (id > 0 && seen.Add(id))
+            {
+                orderedIds.Add(id);
+            }
+        }
+
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        using (var existingCmd = conn.CreateCommand())
+        {
+            existingCmd.Transaction = tx;
+            existingCmd.CommandText = "SELECT id FROM playlists ORDER BY position ASC, id ASC";
+            using var r = existingCmd.ExecuteReader();
+            while (r.Read())
+            {
+                var id = r.GetInt64(0);
+                if (seen.Add(id))
+                {
+                    orderedIds.Add(id);
+                }
+            }
+        }
+
+        using (var updateCmd = conn.CreateCommand())
+        {
+            updateCmd.Transaction = tx;
+            updateCmd.CommandText = "UPDATE playlists SET position = $pos WHERE id = $id";
+            var posParam = updateCmd.Parameters.Add("$pos", SqliteType.Integer);
+            var idParam = updateCmd.Parameters.Add("$id", SqliteType.Integer);
+            for (var i = 0; i < orderedIds.Count; i++)
+            {
+                posParam.Value = i;
+                idParam.Value = orderedIds[i];
+                updateCmd.ExecuteNonQuery();
+            }
+        }
+
+        tx.Commit();
     }
 
     public void AddTrackToPlaylist(long playlistId, long trackId)
@@ -1507,6 +1556,56 @@ public sealed class DatabaseService
         cmd.Parameters.AddWithValue("$pid", playlistId);
         cmd.Parameters.AddWithValue("$tid", trackId);
         cmd.ExecuteNonQuery();
+    }
+
+    public void ReorderPlaylistTracks(long playlistId, IReadOnlyList<long> trackIds)
+    {
+        var seen = new HashSet<long>();
+        var orderedIds = new List<long>(trackIds.Count);
+        foreach (var id in trackIds)
+        {
+            if (id > 0 && seen.Add(id))
+            {
+                orderedIds.Add(id);
+            }
+        }
+
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        using (var existingCmd = conn.CreateCommand())
+        {
+            existingCmd.Transaction = tx;
+            existingCmd.CommandText = "SELECT track_id FROM playlist_tracks WHERE playlist_id = $pid ORDER BY position ASC, added_at ASC";
+            existingCmd.Parameters.AddWithValue("$pid", playlistId);
+            using var r = existingCmd.ExecuteReader();
+            while (r.Read())
+            {
+                var tid = r.GetInt64(0);
+                if (seen.Add(tid))
+                {
+                    orderedIds.Add(tid);
+                }
+            }
+        }
+
+        using (var updateCmd = conn.CreateCommand())
+        {
+            updateCmd.Transaction = tx;
+            updateCmd.CommandText = "UPDATE playlist_tracks SET position = $pos WHERE playlist_id = $pid AND track_id = $tid";
+            var posParam = updateCmd.Parameters.Add("$pos", SqliteType.Integer);
+            var pidParam = updateCmd.Parameters.Add("$pid", SqliteType.Integer);
+            var tidParam = updateCmd.Parameters.Add("$tid", SqliteType.Integer);
+            pidParam.Value = playlistId;
+            for (var i = 0; i < orderedIds.Count; i++)
+            {
+                posParam.Value = i;
+                tidParam.Value = orderedIds[i];
+                updateCmd.ExecuteNonQuery();
+            }
+        }
+
+        tx.Commit();
     }
 
     public void RemoveTrackFromSmartPlaylist(SmartPlaylistType smartType, long trackId)

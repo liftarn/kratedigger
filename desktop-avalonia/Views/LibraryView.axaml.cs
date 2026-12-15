@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -11,6 +12,11 @@ namespace KrateDigger.Views;
 
 public partial class LibraryView : UserControl
 {
+    private int _dragTrackStartIdx = -1;
+    private int _dragTrackTargetIdx = -1;
+    private Control? _draggedTrackContainer;
+    private Control? _highlightedTrackContainer;
+
     public LibraryView()
     {
         InitializeComponent();
@@ -128,4 +134,143 @@ public partial class LibraryView : UserControl
             vm.RemoveTrackFromPlaylist(track);
         }
     }
+
+    private void OnTrackGripPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is not Control grip) return;
+        if (!e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed) return;
+        if (!vm.IsUserPlaylistView || !string.IsNullOrWhiteSpace(vm.SearchQuery) || vm.Tracks.Count < 2) return;
+
+        var startIdx = FindContainerIndex(TracksListBox, grip, vm.Tracks.Count);
+        if (startIdx < 0) return;
+
+        _dragTrackStartIdx = startIdx;
+        _dragTrackTargetIdx = startIdx;
+        _draggedTrackContainer = TracksListBox.ContainerFromIndex(startIdx);
+        if (_draggedTrackContainer is not null)
+        {
+            _draggedTrackContainer.Opacity = 0.45;
+        }
+        e.Pointer.Capture(grip);
+        e.Handled = true;
+    }
+
+    private void OnTrackGripPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_dragTrackStartIdx < 0 || DataContext is not MainWindowViewModel vm) return;
+        var count = vm.Tracks.Count;
+        if (count < 2) return;
+
+        var targetIdx = FindTargetIndex(TracksListBox, e.GetPosition(TracksListBox), count, _dragTrackTargetIdx);
+        if (targetIdx >= 0 && targetIdx != _dragTrackTargetIdx)
+        {
+            ClearTrackHighlight();
+            _dragTrackTargetIdx = targetIdx;
+            if (_dragTrackTargetIdx != _dragTrackStartIdx)
+            {
+                _highlightedTrackContainer = TracksListBox.ContainerFromIndex(_dragTrackTargetIdx);
+                if (_highlightedTrackContainer is not null)
+                {
+                    _highlightedTrackContainer.Opacity = 0.72;
+                }
+            }
+        }
+        e.Handled = true;
+    }
+
+    private void OnTrackGripPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_dragTrackStartIdx < 0) return;
+        e.Pointer.Capture(null);
+        var fromIdx = _dragTrackStartIdx;
+        var toIdx = _dragTrackTargetIdx;
+        ResetTrackDragState();
+
+        if (DataContext is MainWindowViewModel vm && fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
+        {
+            vm.ReorderPlaylistTracks(fromIdx, toIdx);
+        }
+        e.Handled = true;
+    }
+
+    private void OnTrackGripPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        ResetTrackDragState();
+    }
+
+    private void ClearTrackHighlight()
+    {
+        if (_highlightedTrackContainer is not null && !ReferenceEquals(_highlightedTrackContainer, _draggedTrackContainer))
+        {
+            _highlightedTrackContainer.Opacity = 1.0;
+        }
+        _highlightedTrackContainer = null;
+    }
+
+    private void ResetTrackDragState()
+    {
+        ClearTrackHighlight();
+        if (_draggedTrackContainer is not null)
+        {
+            _draggedTrackContainer.Opacity = 1.0;
+            _draggedTrackContainer = null;
+        }
+        _dragTrackStartIdx = -1;
+        _dragTrackTargetIdx = -1;
+    }
+
+    private static int FindContainerIndex(ItemsControl itemsControl, Control child, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            var container = itemsControl.ContainerFromIndex(i);
+            if (container is null) continue;
+            StyledElement? cur = child;
+            while (cur is not null)
+            {
+                if (ReferenceEquals(cur, container)) return i;
+                cur = cur.Parent;
+            }
+        }
+        return -1;
+    }
+
+    private static int FindTargetIndex(ItemsControl itemsControl, Point pointerPos, int count, int fallback)
+    {
+        var firstIdx = -1;
+        var lastIdx = -1;
+        double firstTop = double.MaxValue;
+        double lastBottom = double.MinValue;
+
+        for (var i = 0; i < count; i++)
+        {
+            var container = itemsControl.ContainerFromIndex(i);
+            if (container is null) continue;
+            var topLeft = container.TranslatePoint(new Point(0, 0), itemsControl);
+            if (topLeft is null) continue;
+
+            var top = topLeft.Value.Y;
+            var bottom = top + container.Bounds.Height;
+            if (top < firstTop)
+            {
+                firstTop = top;
+                firstIdx = i;
+            }
+            if (bottom > lastBottom)
+            {
+                lastBottom = bottom;
+                lastIdx = i;
+            }
+            if (pointerPos.Y >= top && pointerPos.Y <= bottom)
+            {
+                return i;
+            }
+        }
+
+        if (firstIdx >= 0 && pointerPos.Y < firstTop) return firstIdx;
+        if (lastIdx >= 0 && pointerPos.Y > lastBottom) return lastIdx;
+        return fallback;
+    }
 }
+

@@ -684,16 +684,20 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (_disposed) return;
 
-        if (data.summary is not null)
-        {
-            _totalLibraryMatchingCount = data.summary.TotalCount;
-            _totalLibraryMatchingDuration = data.summary.TotalDurationSeconds;
-            _libraryMatchingFormats = data.summary.FormatsSummary;
-        }
-
         ApplyCounts(data.counts);
         ApplyPlaylists(data.playlists);
-        ApplyTracks(data.tracks, incremental: incremental);
+        if (ActiveDestinationKind == dest &&
+            ActiveSmartPlaylist == smart &&
+            ActivePlaylist?.Id == playlistId)
+        {
+            if (data.summary is not null)
+            {
+                _totalLibraryMatchingCount = data.summary.TotalCount;
+                _totalLibraryMatchingDuration = data.summary.TotalDurationSeconds;
+                _libraryMatchingFormats = data.summary.FormatsSummary;
+            }
+            ApplyTracks(data.tracks, incremental: incremental);
+        }
         if (ActiveDestinationKind == NavDestinationKind.Statistics)
         {
             await RefreshStatisticsAsync();
@@ -743,15 +747,19 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 });
 
                 if (_disposed) return;
-                if (data.summary is not null && dest == NavDestinationKind.Library)
-                {
-                    _totalLibraryMatchingCount = data.summary.TotalCount;
-                    _totalLibraryMatchingDuration = data.summary.TotalDurationSeconds;
-                    _libraryMatchingFormats = data.summary.FormatsSummary;
-                }
                 ApplyCounts(data.counts);
-                if (data.tracks is not null && IsTracksView)
+                if (data.tracks is not null &&
+                    IsTracksView &&
+                    ActiveDestinationKind == dest &&
+                    ActiveSmartPlaylist == smart &&
+                    ActivePlaylist?.Id == playlistId)
                 {
+                    if (data.summary is not null && dest == NavDestinationKind.Library)
+                    {
+                        _totalLibraryMatchingCount = data.summary.TotalCount;
+                        _totalLibraryMatchingDuration = data.summary.TotalDurationSeconds;
+                        _libraryMatchingFormats = data.summary.FormatsSummary;
+                    }
                     ApplyTracks(data.tracks, incremental: true);
                 }
             }
@@ -848,6 +856,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     reused.IsCurrentlyPlaying = reused.IsCurrent && IsPlaying;
                     reused.IsInUserPlaylist = inUserPlaylist;
                     reused.CanRemoveFromCurrentList = canRemove;
+                    reused.CanReorderTrack = inUserPlaylist && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
                     targetList.Add(reused);
                 }
                 else
@@ -857,6 +866,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     row.IsCurrentlyPlaying = row.IsCurrent && IsPlaying;
                     row.IsInUserPlaylist = inUserPlaylist;
                     row.CanRemoveFromCurrentList = canRemove;
+                    row.CanReorderTrack = inUserPlaylist && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
                     if (row.IsCurrent && CurrentTrack is not null)
                     {
                         CurrentTrack.MbidRecording ??= row.MbidRecording;
@@ -955,6 +965,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 t.IsCurrentlyPlaying = t.IsCurrent && IsPlaying;
                 t.IsInUserPlaylist = inUserPlaylist;
                 t.CanRemoveFromCurrentList = canRemove;
+                t.CanReorderTrack = inUserPlaylist && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
             }
             Tracks.ReplaceAll(rows);
         }
@@ -1475,13 +1486,81 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void AddToQueue(TrackItem track)
     {
         track.CoverArtLoader ??= _coverLoader;
-        if (_playQueue.Count == 0 && CurrentTrack is not null)
+        if (CurrentTrack is not null)
         {
-            _playQueue.Add(CurrentTrack);
+            var currentIdx = _playQueue.FindIndex(t => t.Id == CurrentTrack.Id);
+            if (currentIdx >= 0)
+            {
+                _playQueue.Insert(currentIdx + 1, track);
+            }
+            else
+            {
+                _playQueue.Insert(0, track);
+                _playQueue.Insert(0, CurrentTrack);
+            }
         }
-        _playQueue.Add(track);
+        else
+        {
+            _playQueue.Insert(0, track);
+        }
         RefreshUpNext();
-        ShowToast($"Added \"{track.Title}\" to queue.", success: true);
+        ShowToast($"Added \"{track.Title}\" to top of queue.", success: true);
+    }
+
+    public void ReorderQueue(int fromUpNextIndex, int toUpNextIndex)
+    {
+        if (fromUpNextIndex == toUpNextIndex) return;
+        var currentIdx = CurrentTrack is not null ? _playQueue.FindIndex(t => t.Id == CurrentTrack.Id) : -1;
+        var baseIdx = currentIdx >= 0 ? currentIdx + 1 : 0;
+        var fromIdx = baseIdx + fromUpNextIndex;
+        var toIdx = baseIdx + toUpNextIndex;
+        if (fromIdx < baseIdx || toIdx < baseIdx || fromIdx >= _playQueue.Count || toIdx >= _playQueue.Count)
+        {
+            return;
+        }
+        var item = _playQueue[fromIdx];
+        _playQueue.RemoveAt(fromIdx);
+        _playQueue.Insert(toIdx, item);
+        RefreshUpNext();
+    }
+
+    public void ReorderPlaylists(int fromIndex, int toIndex)
+    {
+        if (fromIndex == toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= Playlists.Count || toIndex >= Playlists.Count)
+        {
+            return;
+        }
+        Playlists.Move(fromIndex, toIndex);
+        var ids = Playlists.Select(p => p.Id).ToList();
+        _db.ReorderPlaylists(ids);
+    }
+
+    public void ReorderPlaylistTracks(int fromIndex, int toIndex)
+    {
+        if (!IsUserPlaylistView || ActivePlaylist is null) return;
+        if (!string.IsNullOrWhiteSpace(SearchQuery)) return;
+        if (fromIndex == toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= Tracks.Count || toIndex >= Tracks.Count)
+        {
+            return;
+        }
+        Tracks.Move(fromIndex, toIndex);
+        for (var i = 0; i < Tracks.Count; i++)
+        {
+            Tracks[i].IndexNumber = i + 1;
+        }
+        if (SortColumn != SortColumn.Default)
+        {
+            SortColumn = SortColumn.Default;
+            SortAscending = true;
+            OnPropertyChanged(nameof(TitleSortLabel));
+            OnPropertyChanged(nameof(ArtistSortLabel));
+            OnPropertyChanged(nameof(AlbumSortLabel));
+            OnPropertyChanged(nameof(FormatSortLabel));
+            OnPropertyChanged(nameof(PlaysSortLabel));
+            OnPropertyChanged(nameof(LastPlayedSortLabel));
+        }
+        var ids = Tracks.Select(t => t.Id).ToList();
+        _db.ReorderPlaylistTracks(ActivePlaylist.Id, ids);
     }
 
     [RelayCommand]

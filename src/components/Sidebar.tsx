@@ -2,6 +2,7 @@ import {
   BarChart3,
   CalendarPlus,
   Clock,
+  GripVertical,
   Heart,
   History,
   Library,
@@ -33,6 +34,7 @@ interface SidebarProps {
   playlists: PlaylistRecord[];
   onCreatePlaylist: (name: string) => Promise<void>;
   onDeletePlaylist: (id: number) => Promise<void>;
+  onReorderPlaylists: (playlistIds: number[]) => Promise<void> | void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -44,6 +46,7 @@ export function Sidebar({
   playlists,
   onCreatePlaylist,
   onDeletePlaylist,
+  onReorderPlaylists,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -51,6 +54,8 @@ export function Sidebar({
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<PlaylistRecord | null>(null);
   const [deletingPlaylist, setDeletingPlaylist] = useState(false);
+  const [dragPlaylistIdx, setDragPlaylistIdx] = useState<number | null>(null);
+  const [dragOverPlaylistIdx, setDragOverPlaylistIdx] = useState<number | null>(null);
 
   useEffect(() => {
     if (!pendingDeletePlaylist) return;
@@ -318,16 +323,65 @@ export function Sidebar({
               </div>
             ) : (
               <nav className="space-y-0.5">
-                {playlists.map((pl) => {
+                {playlists.map((pl, idx) => {
                   const activeState = isNavActive({ type: 'playlist', id: pl.id });
+                  const canReorder = playlists.length > 1 && !pendingDeletePlaylist;
+                  const isDragging = dragPlaylistIdx === idx;
+                  const isDropTarget =
+                    dragOverPlaylistIdx === idx &&
+                    dragPlaylistIdx !== null &&
+                    dragPlaylistIdx !== idx;
+                  const dropClass = isDropTarget
+                    ? dragPlaylistIdx < idx
+                      ? 'border-b-2 border-b-indigo-500 bg-indigo-500/10'
+                      : 'border-t-2 border-t-indigo-500 bg-indigo-500/10'
+                    : '';
+
                   return (
                     <div
                       key={pl.id}
+                      draggable={canReorder}
+                      onDragStart={(e) => {
+                        if (!canReorder) return;
+                        setDragPlaylistIdx(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(idx));
+                      }}
+                      onDragOver={(e) => {
+                        if (!canReorder || dragPlaylistIdx === null) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverPlaylistIdx !== idx) {
+                          setDragOverPlaylistIdx(idx);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const raw = e.dataTransfer.getData('text/plain');
+                        const from = dragPlaylistIdx ?? (raw !== '' ? Number(raw) : -1);
+                        if (
+                          Number.isInteger(from) &&
+                          from >= 0 &&
+                          from < playlists.length &&
+                          from !== idx
+                        ) {
+                          const next = [...playlists];
+                          const [moved] = next.splice(from, 1);
+                          next.splice(idx, 0, moved);
+                          void onReorderPlaylists(next.map((item) => item.id));
+                        }
+                        setDragPlaylistIdx(null);
+                        setDragOverPlaylistIdx(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragPlaylistIdx(null);
+                        setDragOverPlaylistIdx(null);
+                      }}
                       className={`group flex items-center justify-between rounded-lg transition-colors ${
                         activeState
                           ? 'bg-indigo-600/12 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-500/25'
                           : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.04] border border-transparent'
-                      }`}
+                      } ${dropClass} ${isDragging ? 'opacity-45' : ''}`}
                     >
                       <button
                         type="button"
@@ -335,8 +389,14 @@ export function Sidebar({
                           onSelect({ type: 'playlist', id: pl.id });
                           onCloseMobile();
                         }}
-                        className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 text-[13.5px] font-medium text-left"
+                        className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-2 text-[13.5px] font-medium text-left"
                       >
+                        {canReorder && (
+                          <GripVertical
+                            size={12}
+                            className="opacity-0 group-hover:opacity-70 text-slate-400 shrink-0 cursor-grab active:cursor-grabbing"
+                          />
+                        )}
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: pl.color_dot }}

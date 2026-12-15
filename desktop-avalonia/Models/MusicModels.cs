@@ -376,6 +376,7 @@ public sealed partial class TrackItem : ObservableObject
     [ObservableProperty] private bool _isCurrentlyPlaying;
     [ObservableProperty] private bool _isInUserPlaylist;
     [ObservableProperty] private bool _canRemoveFromCurrentList;
+    [ObservableProperty] private bool _canReorderTrack;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HeartGlyph))]

@@ -83,6 +83,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     color_dot TEXT NOT NULL DEFAULT '#6366f1',
+    position INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
 
@@ -173,6 +174,7 @@ ensureColumn('tracks', 'mbid_recording', 'TEXT');
 ensureColumn('tracks', 'mbid_release', 'TEXT');
 ensureColumn('tracks', 'mbid_artist', 'TEXT');
 ensureColumn('random_mix_selection', 'pending_removal', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('playlists', 'position', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('scrobble_queue', 'mbid_recording', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('scrobble_queue', 'mbid_release', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('scrobble_queue', 'mbid_artist', "TEXT NOT NULL DEFAULT ''");
@@ -1179,7 +1181,7 @@ export function getPlaylists(): PlaylistRecord[] {
       LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
       LEFT JOIN tracks t ON t.id = pt.track_id AND t.missing = 0
       GROUP BY p.id
-      ORDER BY p.created_at ASC
+      ORDER BY p.position ASC, p.created_at ASC
     `)
     .all() as Array<Record<string, unknown>>;
 
@@ -1197,9 +1199,13 @@ export function createPlaylist(name: string, colorDot: string): PlaylistRecord {
   const cleanName = String(name || 'New Playlist').trim().slice(0, 80) || 'New Playlist';
   const cleanDot = /^#[0-9a-fA-F]{6}$/.test(colorDot) ? colorDot : '#6366f1';
   const now = new Date().toISOString();
+  const maxRow = db
+    .prepare('SELECT COALESCE(MAX(position), -1) AS max_pos FROM playlists')
+    .get() as { max_pos: number };
+  const nextPos = Number(maxRow?.max_pos ?? -1) + 1;
   const res = db
-    .prepare('INSERT INTO playlists (name, color_dot, created_at) VALUES (?, ?, ?)')
-    .run(cleanName, cleanDot, now);
+    .prepare('INSERT INTO playlists (name, color_dot, position, created_at) VALUES (?, ?, ?, ?)')
+    .run(cleanName, cleanDot, nextPos, now);
   return {
     id: Number(res.lastInsertRowid),
     name: cleanName,
@@ -1212,6 +1218,43 @@ export function createPlaylist(name: string, colorDot: string): PlaylistRecord {
 
 export function deletePlaylist(id: number): void {
   db.prepare('DELETE FROM playlists WHERE id = ?').run(id);
+}
+
+export function reorderPlaylists(playlistIds: number[]): PlaylistRecord[] {
+  const seen = new Set<number>();
+  const orderedIds: number[] = [];
+  for (const rawId of playlistIds) {
+    const id = Math.floor(Number(rawId));
+    if (Number.isFinite(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      orderedIds.push(id);
+    }
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const allRows = db
+      .prepare('SELECT id FROM playlists ORDER BY position ASC, created_at ASC')
+      .all() as Array<{ id: number }>;
+    for (const row of allRows) {
+      const id = Number(row.id);
+      if (!seen.has(id)) {
+        seen.add(id);
+        orderedIds.push(id);
+      }
+    }
+
+    const updateStmt = db.prepare('UPDATE playlists SET position = ? WHERE id = ?');
+    orderedIds.forEach((id, idx) => {
+      updateStmt.run(idx, id);
+    });
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return getPlaylists();
 }
 
 export function addTrackToPlaylist(playlistId: number, trackId: number): void {
@@ -1228,6 +1271,43 @@ export function removeTrackFromPlaylist(playlistId: number, trackId: number): vo
     playlistId,
     trackId
   );
+}
+
+export function reorderPlaylistTracks(playlistId: number, trackIds: number[]): void {
+  const seen = new Set<number>();
+  const orderedIds: number[] = [];
+  for (const rawId of trackIds) {
+    const id = Math.floor(Number(rawId));
+    if (Number.isFinite(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      orderedIds.push(id);
+    }
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existingRows = db
+      .prepare('SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, track_id ASC')
+      .all(playlistId) as Array<{ track_id: number }>;
+    for (const row of existingRows) {
+      const tid = Number(row.track_id);
+      if (!seen.has(tid)) {
+        seen.add(tid);
+        orderedIds.push(tid);
+      }
+    }
+
+    const updateStmt = db.prepare(
+      'UPDATE playlist_tracks SET position = ? WHERE playlist_id = ? AND track_id = ?'
+    );
+    orderedIds.forEach((trackId, idx) => {
+      updateStmt.run(idx, playlistId, trackId);
+    });
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function getLibraryStats(period: StatsPeriod = 'total'): LibraryStatsSummary {

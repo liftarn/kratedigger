@@ -124,6 +124,8 @@ export default function App() {
   const heldNeverPlayedIdRef = useRef<number | null>(null);
   const heldRandomMixIdRef = useRef<number | null>(null);
   const activeTrackIdRef = useRef<number | null>(null);
+  const tracksFetchSeqRef = useRef(0);
+  const tracksAbortRef = useRef<AbortController | null>(null);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -147,6 +149,11 @@ export default function App() {
   };
 
   const fetchTracks = useCallback(async (silent = false) => {
+    const seq = ++tracksFetchSeqRef.current;
+    tracksAbortRef.current?.abort();
+    const controller = new AbortController();
+    tracksAbortRef.current = controller;
+
     const params = new URLSearchParams();
     if (nav.type === 'smart') {
       params.set('view', nav.key);
@@ -172,7 +179,9 @@ export default function App() {
       setTracksLoading(true);
     }
     try {
-      const res = await fetch(`/api/tracks?${params.toString()}`);
+      const res = await fetch(`/api/tracks?${params.toString()}`, {
+        signal: controller.signal,
+      });
       const json = (await res.json()) as {
         tracks: TrackRecord[];
         totalCount?: number;
@@ -180,6 +189,7 @@ export default function App() {
         formats?: AudioFormat[];
         counts: SmartPlaylistCounts;
       };
+      if (seq !== tracksFetchSeqRef.current) return;
       setTracks(json.tracks);
       setCounts(json.counts);
       if (nav.type === 'library') {
@@ -192,8 +202,13 @@ export default function App() {
             json.formats ?? Array.from(new Set(json.tracks.map((t) => t.format))),
         });
       }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      throw err;
     } finally {
-      if (!silent) {
+      if (!silent && seq === tracksFetchSeqRef.current) {
         setTracksLoading(false);
       }
     }
@@ -1014,11 +1029,87 @@ export default function App() {
 
   const handleAddToQueue = (track: TrackRecord) => {
     const current = playQueueRef.current;
-    const nextQueue =
-      current.length === 0 && currentTrack ? [currentTrack, track] : [...current, track];
+    let nextQueue: TrackRecord[];
+    if (currentTrack) {
+      const currentIdx = current.findIndex((t) => t.id === currentTrack.id);
+      if (currentIdx >= 0) {
+        nextQueue = [
+          ...current.slice(0, currentIdx + 1),
+          track,
+          ...current.slice(currentIdx + 1),
+        ];
+      } else {
+        nextQueue = [currentTrack, track, ...current];
+      }
+    } else {
+      nextQueue = [track, ...current];
+    }
     playQueueRef.current = nextQueue;
     setPlayQueue(nextQueue);
-    notify(`Added "${track.title}" to queue.`, 'success');
+    notify(`Added "${track.title}" to top of queue.`, 'success');
+  };
+
+  const handleReorderQueue = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx) return;
+    const current = [...playQueueRef.current];
+    if (
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= current.length ||
+      toIdx >= current.length
+    ) {
+      return;
+    }
+    const [moved] = current.splice(fromIdx, 1);
+    current.splice(toIdx, 0, moved);
+    playQueueRef.current = current;
+    setPlayQueue(current);
+  };
+
+  const handleReorderPlaylists = async (playlistIds: number[]) => {
+    const byId = new Map(playlists.map((p) => [p.id, p]));
+    const reordered = playlistIds
+      .map((id) => byId.get(id))
+      .filter((p): p is PlaylistRecord => Boolean(p));
+    const remaining = playlists.filter((p) => !playlistIds.includes(p.id));
+    setPlaylists([...reordered, ...remaining]);
+
+    const res = await fetch('/api/playlists/reorder', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playlistIds }),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { playlists?: PlaylistRecord[] };
+      if (json.playlists) {
+        setPlaylists(json.playlists);
+      }
+    } else {
+      await fetchPlaylists();
+    }
+  };
+
+  const handleReorderPlaylistTracks = async (playlistId: number, trackIds: number[]) => {
+    const byId = new Map(tracks.map((t) => [t.id, t]));
+    const reordered = trackIds
+      .map((id) => byId.get(id))
+      .filter((t): t is TrackRecord => Boolean(t));
+    const remaining = tracks.filter((t) => !trackIds.includes(t.id));
+    setTracks([...reordered, ...remaining]);
+
+    const res = await fetch(`/api/playlists/${playlistId}/tracks/reorder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trackIds }),
+    });
+    if (res.ok) {
+      if (sortColumn !== 'default') {
+        setSortColumn('default');
+        setSortDirection('asc');
+      }
+    } else {
+      await fetchTracks(true);
+    }
   };
 
   const handleRemoveTrackFromPlaylist = async (playlistId: number, trackId: number) => {
@@ -1115,6 +1206,7 @@ export default function App() {
           playlists={playlists}
           onCreatePlaylist={handleCreatePlaylist}
           onDeletePlaylist={handleDeletePlaylist}
+          onReorderPlaylists={handleReorderPlaylists}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
@@ -1165,6 +1257,7 @@ export default function App() {
               onAddTrackToPlaylist={handleAddTrackToPlaylist}
               onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
               onRemoveTrackFromSmartPlaylist={handleRemoveTrackFromSmartPlaylist}
+              onReorderPlaylistTracks={handleReorderPlaylistTracks}
               onLoadMore={() => setLibraryLimit((prev) => prev + LIBRARY_PAGE_SIZE)}
             />
           )}
@@ -1208,6 +1301,7 @@ export default function App() {
           queue={playQueue}
           currentTrack={currentTrack}
           onSelectTrack={(t) => startTrackPlayback(t)}
+          onReorderQueue={handleReorderQueue}
         />
       </div>
 

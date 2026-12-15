@@ -5,6 +5,7 @@ import {
   Disc3,
   FolderOpen,
   FolderSync,
+  GripVertical,
   Heart,
   ListEnd,
   ListPlus,
@@ -73,6 +74,7 @@ interface TrackLibraryViewProps {
   onAddTrackToPlaylist: (playlistId: number, trackId: number) => void;
   onRemoveTrackFromPlaylist: (playlistId: number, trackId: number) => void;
   onRemoveTrackFromSmartPlaylist: (smartKey: SmartPlaylistKey, trackId: number) => void;
+  onReorderPlaylistTracks: (playlistId: number, trackIds: number[]) => Promise<void> | void;
   onLoadMore?: () => void;
 }
 
@@ -181,9 +183,15 @@ export function TrackLibraryView({
   onAddTrackToPlaylist,
   onRemoveTrackFromPlaylist,
   onRemoveTrackFromSmartPlaylist,
+  onReorderPlaylistTracks,
   onLoadMore,
 }: TrackLibraryViewProps) {
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<number | null>(null);
+  const [dragTrackIdx, setDragTrackIdx] = useState<number | null>(null);
+  const [dragOverTrackIdx, setDragOverTrackIdx] = useState<number | null>(null);
+
+  const canReorderTracks =
+    viewKind === 'playlist' && Boolean(playlist) && !searchQuery.trim() && tracks.length > 1;
 
   const meta = getHeaderMeta(viewKind, smartKey, playlist);
   const effectiveTotalCount =
@@ -466,39 +474,102 @@ export function TrackLibraryView({
               <tbody className="divide-y divide-slate-100 dark:divide-white/[0.04]">
                 {tracks.map((track, idx) => {
                   const isCurrent = currentTrack?.id === track.id;
+                  const isDragging = dragTrackIdx === idx;
+                  const isDropTarget =
+                    canReorderTracks &&
+                    dragOverTrackIdx === idx &&
+                    dragTrackIdx !== null &&
+                    dragTrackIdx !== idx;
+                  const dropRowClass = isDropTarget
+                    ? dragTrackIdx < idx
+                      ? 'border-b-2 border-b-indigo-500 bg-indigo-500/[0.08]'
+                      : 'border-t-2 border-t-indigo-500 bg-indigo-500/[0.08]'
+                    : '';
+
                   return (
                     <tr
                       key={track.id}
+                      draggable={canReorderTracks}
+                      onDragStart={(e) => {
+                        if (!canReorderTracks) return;
+                        setDragTrackIdx(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(idx));
+                      }}
+                      onDragOver={(e) => {
+                        if (!canReorderTracks || dragTrackIdx === null) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverTrackIdx !== idx) {
+                          setDragOverTrackIdx(idx);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (!canReorderTracks || !playlist) return;
+                        e.preventDefault();
+                        const raw = e.dataTransfer.getData('text/plain');
+                        const from = dragTrackIdx ?? (raw !== '' ? Number(raw) : -1);
+                        if (
+                          Number.isInteger(from) &&
+                          from >= 0 &&
+                          from < tracks.length &&
+                          from !== idx
+                        ) {
+                          const next = [...tracks];
+                          const [moved] = next.splice(from, 1);
+                          next.splice(idx, 0, moved);
+                          void onReorderPlaylistTracks(
+                            playlist.id,
+                            next.map((item) => item.id)
+                          );
+                        }
+                        setDragTrackIdx(null);
+                        setDragOverTrackIdx(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragTrackIdx(null);
+                        setDragOverTrackIdx(null);
+                      }}
                       onDoubleClick={() => onPlayTrack(track, tracks)}
                       className={`group transition-colors duration-150 cursor-pointer ${
                         isCurrent
                           ? 'bg-indigo-500/[0.08] dark:bg-white/[0.06]'
                           : 'hover:bg-slate-100/80 dark:hover:bg-white/[0.04]'
-                      }`}
+                      } ${dropRowClass} ${isDragging ? 'opacity-45' : ''}`}
                     >
                       <td className="py-2.5 pl-3 pr-2 text-center font-mono-tabular text-xs text-slate-400 dark:text-slate-500">
-                        {isCurrent && isPlaying ? (
-                          <div className="inline-flex items-end gap-0.5 h-3.5" aria-label="Playing">
-                            <span className="w-0.5 h-full bg-indigo-500 eq-bar-1" />
-                            <span className="w-0.5 h-full bg-indigo-500 eq-bar-2" />
-                            <span className="w-0.5 h-full bg-indigo-500 eq-bar-3" />
-                          </div>
-                        ) : (
-                          <>
-                            <span className="group-hover:hidden">{idx + 1}</span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onPlayTrack(track, tracks);
-                              }}
-                              className="hidden group-hover:inline-flex text-slate-700 dark:text-white"
-                              aria-label={`Play ${track.title}`}
+                        <div className="inline-flex items-center justify-center gap-1">
+                          {canReorderTracks && (
+                            <span
+                              className="opacity-0 group-hover:opacity-80 text-slate-400 cursor-grab active:cursor-grabbing"
+                              title="Drag to reorder"
                             >
-                              <Play size={13} fill="currentColor" />
-                            </button>
-                          </>
-                        )}
+                              <GripVertical size={12} />
+                            </span>
+                          )}
+                          {isCurrent && isPlaying ? (
+                            <div className="inline-flex items-end gap-0.5 h-3.5" aria-label="Playing">
+                              <span className="w-0.5 h-full bg-indigo-500 eq-bar-1" />
+                              <span className="w-0.5 h-full bg-indigo-500 eq-bar-2" />
+                              <span className="w-0.5 h-full bg-indigo-500 eq-bar-3" />
+                            </div>
+                          ) : (
+                            <>
+                              <span className="group-hover:hidden">{idx + 1}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onPlayTrack(track, tracks);
+                                }}
+                                className="hidden group-hover:inline-flex text-slate-700 dark:text-white"
+                                aria-label={`Play ${track.title}`}
+                              >
+                                <Play size={13} fill="currentColor" />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-2.5 px-2 min-w-[200px]">
