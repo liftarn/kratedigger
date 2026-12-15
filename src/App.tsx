@@ -30,6 +30,7 @@ import type {
   ScrobbleProviderView,
   ScrobbleQueueRecord,
   SmartPlaylistCounts,
+  SmartPlaylistKey,
   StatsPeriod,
   SyncResult,
   ThemeMode,
@@ -72,6 +73,8 @@ export default function App() {
   const [counts, setCounts] = useState<SmartPlaylistCounts>({
     library: 0,
     never_played: 0,
+    newest_tracks: 0,
+    random_mix: 0,
     forgotten: 0,
     recently_played: 0,
     loved: 0,
@@ -117,8 +120,10 @@ export default function App() {
   const lastAudioTimeRef = useRef(0);
   const scrobbledRef = useRef(false);
   const recordingPlayRef = useRef(false);
-  const dynamicSmartQueueRef = useRef<'never_played' | 'forgotten' | null>(null);
+  const dynamicSmartQueueRef = useRef<'never_played' | 'random_mix' | 'forgotten' | null>(null);
   const heldNeverPlayedIdRef = useRef<number | null>(null);
+  const heldRandomMixIdRef = useRef<number | null>(null);
+  const activeTrackIdRef = useRef<number | null>(null);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -153,6 +158,9 @@ export default function App() {
     }
     if (heldNeverPlayedIdRef.current !== null) {
       params.set('preserveNeverPlayedId', String(heldNeverPlayedIdRef.current));
+    }
+    if (heldRandomMixIdRef.current !== null) {
+      params.set('preserveRandomMixId', String(heldRandomMixIdRef.current));
     }
     if (searchQuery.trim()) params.set('q', searchQuery.trim());
     if (sortColumn !== 'default') {
@@ -461,6 +469,8 @@ export default function App() {
     setPlayQueue([]);
     dynamicSmartQueueRef.current = null;
     heldNeverPlayedIdRef.current = null;
+    heldRandomMixIdRef.current = null;
+    activeTrackIdRef.current = null;
     setLibraryLimit(LIBRARY_PAGE_SIZE);
     setLibraryTotals({ totalCount: 0, totalDurationSec: 0, formats: [] });
     const res = await fetch('/api/library', { method: 'DELETE' });
@@ -554,9 +564,59 @@ export default function App() {
     [fetchTracks, nav]
   );
 
+  const finalizeHeldRandomMixTrack = useCallback(
+    async (appendToDynamicQueue: boolean) => {
+      const heldId = heldRandomMixIdRef.current;
+      if (heldId === null) return;
+      heldRandomMixIdRef.current = null;
+
+      try {
+        const res = await fetch('/api/smart/random-mix/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ excludeTrackId: heldId }),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { counts: SmartPlaylistCounts };
+          setCounts(json.counts);
+        }
+
+        if (appendToDynamicQueue) {
+          const dynRes = await fetch('/api/tracks?view=random_mix');
+          if (dynRes.ok) {
+            const dynJson = (await dynRes.json()) as {
+              tracks?: TrackRecord[];
+              counts?: SmartPlaylistCounts;
+            };
+            if (dynJson.counts) {
+              setCounts(dynJson.counts);
+            }
+            if (dynJson.tracks) {
+              const existingIds = new Set(playQueueRef.current.map((t) => t.id));
+              const additions = dynJson.tracks.filter((t) => !existingIds.has(t.id));
+              if (additions.length > 0) {
+                const updated = [...playQueueRef.current, ...additions];
+                playQueueRef.current = updated;
+                setPlayQueue(updated);
+              }
+            }
+          }
+        }
+
+        if (nav.type === 'smart' && nav.key === 'random_mix') {
+          await fetchTracks(true);
+        }
+      } catch {
+        // Ignore sync error during track transition
+      }
+    },
+    [fetchTracks, nav]
+  );
+
   // Playback helpers
   const startTrackPlayback = useCallback(
     async (track: TrackRecord, queueList?: TrackRecord[]) => {
+      activeTrackIdRef.current = track.id;
       if (queueList) {
         playQueueRef.current = queueList;
         setPlayQueue(queueList);
@@ -568,6 +628,14 @@ export default function App() {
       ) {
         void finalizeHeldNeverPlayedTrack(
           dynamicSmartQueueRef.current === 'never_played'
+        );
+      }
+      if (
+        heldRandomMixIdRef.current !== null &&
+        heldRandomMixIdRef.current !== track.id
+      ) {
+        void finalizeHeldRandomMixTrack(
+          dynamicSmartQueueRef.current === 'random_mix'
         );
       }
 
@@ -618,13 +686,14 @@ export default function App() {
         notify(`Could not decode ${track.file_name} in this browser.`, 'error');
       }
     },
-    [finalizeHeldNeverPlayedTrack, isMuted, notify, volume]
+    [finalizeHeldNeverPlayedTrack, finalizeHeldRandomMixTrack, isMuted, notify, volume]
   );
 
   const handlePlayAll = (doShuffle: boolean) => {
     if (tracks.length === 0) return;
     dynamicSmartQueueRef.current =
-      nav.type === 'smart' && (nav.key === 'never_played' || nav.key === 'forgotten')
+      nav.type === 'smart' &&
+      (nav.key === 'never_played' || nav.key === 'random_mix' || nav.key === 'forgotten')
         ? nav.key
         : null;
     setShuffle(doShuffle);
@@ -641,9 +710,10 @@ export default function App() {
       return;
     }
 
-    await finalizeHeldNeverPlayedTrack(
-      dynamicSmartQueueRef.current === 'never_played'
-    );
+    await Promise.all([
+      finalizeHeldNeverPlayedTrack(dynamicSmartQueueRef.current === 'never_played'),
+      finalizeHeldRandomMixTrack(dynamicSmartQueueRef.current === 'random_mix'),
+    ]);
 
     const activeQueue = playQueueRef.current;
     const idx = activeQueue.findIndex((t) => t.id === currentTrack.id);
@@ -661,7 +731,14 @@ export default function App() {
     } else {
       setIsPlaying(false);
     }
-  }, [currentTrack, finalizeHeldNeverPlayedTrack, repeatMode, shuffle, startTrackPlayback]);
+  }, [
+    currentTrack,
+    finalizeHeldNeverPlayedTrack,
+    finalizeHeldRandomMixTrack,
+    repeatMode,
+    shuffle,
+    startTrackPlayback,
+  ]);
 
   const handlePrev = () => {
     const activeQueue = playQueueRef.current;
@@ -696,14 +773,24 @@ export default function App() {
             durationListenedSec: Math.round(listened),
             scrobble: true,
             deferNeverPlayedRemoval: wasUnplayed,
+            deferRandomMixRemoval: true,
           }),
         });
         if (res.ok) {
           const json = (await res.json()) as {
             track: TrackRecord;
+            wasInRandomMix?: boolean;
             counts: SmartPlaylistCounts;
             scrobbleResults: Array<{ provider: string; ok: boolean; error?: string }>;
           };
+          if (json.wasInRandomMix) {
+            heldRandomMixIdRef.current = json.track.id;
+            if (activeTrackIdRef.current !== json.track.id) {
+              void finalizeHeldRandomMixTrack(
+                dynamicSmartQueueRef.current === 'random_mix'
+              );
+            }
+          }
           setCounts(json.counts);
           setCurrentTrack((prev) =>
             prev && prev.id === json.track.id ? json.track : prev
@@ -758,7 +845,15 @@ export default function App() {
         recordingPlayRef.current = false;
       }
     },
-    [fetchScrobbling, fetchStats, fetchTracks, nav.type, notify, statsPeriod]
+    [
+      fetchScrobbling,
+      fetchStats,
+      fetchTracks,
+      finalizeHeldRandomMixTrack,
+      nav.type,
+      notify,
+      statsPeriod,
+    ]
   );
 
   // Audio element events
@@ -824,7 +919,13 @@ export default function App() {
 
   const handleTogglePlay = async () => {
     const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
+    if (!audio) return;
+    if (!currentTrack) {
+      if (playQueueRef.current.length > 0) {
+        await startTrackPlayback(playQueueRef.current[0]);
+      }
+      return;
+    }
     if (audio.paused) {
       await audio.play().catch(() => {});
     } else {
@@ -911,12 +1012,42 @@ export default function App() {
     }
   };
 
+  const handleAddToQueue = (track: TrackRecord) => {
+    const current = playQueueRef.current;
+    const nextQueue =
+      current.length === 0 && currentTrack ? [currentTrack, track] : [...current, track];
+    playQueueRef.current = nextQueue;
+    setPlayQueue(nextQueue);
+    notify(`Added "${track.title}" to queue.`, 'success');
+  };
+
   const handleRemoveTrackFromPlaylist = async (playlistId: number, trackId: number) => {
     const res = await fetch(`/api/playlists/${playlistId}/tracks/${trackId}`, {
       method: 'DELETE',
     });
     if (res.ok) {
       await Promise.all([fetchPlaylists(), fetchTracks()]);
+    }
+  };
+
+  const handleRemoveTrackFromSmartPlaylist = async (
+    smartKey: SmartPlaylistKey,
+    trackId: number
+  ) => {
+    if (smartKey === 'never_played' && heldNeverPlayedIdRef.current === trackId) {
+      heldNeverPlayedIdRef.current = null;
+    }
+    if (smartKey === 'random_mix' && heldRandomMixIdRef.current === trackId) {
+      heldRandomMixIdRef.current = null;
+    }
+    const res = await fetch(`/api/smart/${encodeURIComponent(smartKey)}/tracks/${trackId}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { counts: SmartPlaylistCounts };
+      setCounts(json.counts);
+      await fetchTracks(true);
+      notify('Removed track from smart playlist.', 'info');
     }
   };
 
@@ -1018,7 +1149,10 @@ export default function App() {
               onSortChange={handleSortChange}
               onPlayTrack={(t, list) => {
                 dynamicSmartQueueRef.current =
-                  nav.type === 'smart' && (nav.key === 'never_played' || nav.key === 'forgotten')
+                  nav.type === 'smart' &&
+                  (nav.key === 'never_played' ||
+                    nav.key === 'random_mix' ||
+                    nav.key === 'forgotten')
                     ? nav.key
                     : null;
                 startTrackPlayback(t, list);
@@ -1027,8 +1161,10 @@ export default function App() {
               onToggleLike={handleToggleLike}
               onSelectFolder={handleSelectFolder}
               onResumeSavedFolder={handleResumeSavedFolder}
+              onAddToQueue={handleAddToQueue}
               onAddTrackToPlaylist={handleAddTrackToPlaylist}
               onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
+              onRemoveTrackFromSmartPlaylist={handleRemoveTrackFromSmartPlaylist}
               onLoadMore={() => setLibraryLimit((prev) => prev + LIBRARY_PAGE_SIZE)}
             />
           )}
@@ -1078,6 +1214,7 @@ export default function App() {
       {/* Persistent Bottom Transport Bar */}
       <TransportBar
         currentTrack={currentTrack}
+        canPlay={Boolean(currentTrack || playQueue.length > 0)}
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}

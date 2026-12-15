@@ -18,6 +18,7 @@ import { ArtworkThumb } from './ArtworkThumb.tsx';
 
 interface TransportBarProps {
   currentTrack: TrackRecord | null;
+  canPlay: boolean;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -42,6 +43,7 @@ interface TransportBarProps {
 
 export function TransportBar({
   currentTrack,
+  canPlay,
   isPlaying,
   currentTime,
   duration,
@@ -144,7 +146,7 @@ export function TransportBar({
           <button
             type="button"
             onClick={onTogglePlay}
-            disabled={!currentTrack}
+            disabled={!canPlay}
             className="w-9 h-9 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-950 flex items-center justify-center hover:scale-105 active:scale-95 disabled:opacity-35 transition-transform shadow-sm"
             title={isPlaying ? 'Pause' : 'Play'}
             aria-label={isPlaying ? 'Pause' : 'Play'}

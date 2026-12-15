@@ -1,4 +1,4 @@
-# KrateDigger
+# Kratedigger
 
 A desktop music player focused on listening to downloaded music files and statistics. Supporting Windows (`win-x64`) and Linux (`linux-x64`) by default, with optional macOS (`osx-arm64`, `osx-x64`) builds.
 

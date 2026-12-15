@@ -1,14 +1,14 @@
-# KrateDigger
+# Kratedigger
 
 <p align="left">
-  <img src="desktop-avalonia/Assets/kratedigger-app-icon.svg" alt="KrateDigger icon" width="64" height="64" />
+  <img src="desktop-avalonia/Assets/kratedigger-app-icon.svg" alt="Kratedigger icon" width="64" height="64" />
 </p>
 
-**KrateDigger** is a local-first music player, directory indexer, and multi-service scrobbler built for personal audio collections (`MP3`, `FLAC`, `OGG`, and `WAV`). It includes both a full-stack web app (React + Express + SQLite) and a native cross-platform desktop companion (`desktop-avalonia/`).
+**Kratedigger** is a local-first music player, directory indexer, and multi-service scrobbler built for personal audio collections (`MP3`, `FLAC`, `OGG`, and `WAV`). It includes both a full-stack web app (React + Express + SQLite) and a native cross-platform desktop companion (`desktop-avalonia/`).
 
 ## Features
 
-- **Directory-Indexed Library**: Point KrateDigger at a local music folder to index tags, cover art, sample rates, and bit depths—with automatic startup scanning and on-demand change detection for added, modified, or missing tracks.
+- **Directory-Indexed Library**: Point Kratedigger at a local music folder to index tags, cover art, sample rates, and bit depths—with automatic startup scanning and on-demand change detection for added, modified, or missing tracks.
 - **Smart & Custom Playlists**: Live smart views for **Never Played**, **Forgotten Tracks**, **Recently Played**, and **Loved Tracks**, alongside custom playlists with automatic 4-track cover collages.
 - **Listening Statistics**: Local SQLite persistence for play counts and `last_played_at` timestamps powering Weekly, Monthly, Yearly, and All-Time Top 10 Artists, Albums, Tracks, and Recent Play Logs.
 - **Multi-Service Scrobbling**: Built-in **Last.fm**, **Libre.fm**, and **ListenBrainz** integration with real-time Now Playing updates and queued scrobble delivery.

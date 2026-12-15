@@ -87,6 +87,15 @@ public partial class LibraryView : UserControl
         }
     }
 
+    private void OnAddTrackToQueueClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.AddToQueue(track);
+        }
+    }
+
     private void OnAddTrackToPlaylistClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;

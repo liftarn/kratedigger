@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=KrateDigger
+Name=Kratedigger
 Comment=Directory-indexed local music library, playlists, and scrobbling
 Exec=/usr/bin/kratedigger %U
 Icon=kratedigger

@@ -50,7 +50,7 @@ public partial class App : Application
     {
         return new Window
         {
-            Title = "KrateDigger — Startup Error",
+            Title = "Kratedigger — Startup Error",
             Width = 560,
             Height = 320,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
@@ -62,7 +62,7 @@ public partial class App : Application
                 {
                     new TextBlock
                     {
-                        Text = "KrateDigger could not start cleanly.",
+                        Text = "Kratedigger could not start cleanly.",
                         FontSize = 18,
                         FontWeight = FontWeight.SemiBold
                     },

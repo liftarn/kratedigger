@@ -4,6 +4,8 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type SmartPlaylistKey =
   | 'never_played'
+  | 'newest_tracks'
+  | 'random_mix'
   | 'forgotten'
   | 'recently_played'
   | 'loved';
@@ -89,6 +91,8 @@ export interface PlaylistRecord {
 export interface SmartPlaylistCounts {
   library: number;
   never_played: number;
+  newest_tracks: number;
+  random_mix: number;
   forgotten: number;
   recently_played: number;
   loved: number;

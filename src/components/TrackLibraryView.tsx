@@ -6,6 +6,7 @@ import {
   FolderOpen,
   FolderSync,
   Heart,
+  ListEnd,
   ListPlus,
   Play,
   RefreshCw,
@@ -68,8 +69,10 @@ interface TrackLibraryViewProps {
   onToggleLike: (trackId: number) => void;
   onSelectFolder: () => void;
   onResumeSavedFolder: () => void;
+  onAddToQueue: (track: TrackRecord) => void;
   onAddTrackToPlaylist: (playlistId: number, trackId: number) => void;
   onRemoveTrackFromPlaylist: (playlistId: number, trackId: number) => void;
+  onRemoveTrackFromSmartPlaylist: (smartKey: SmartPlaylistKey, trackId: number) => void;
   onLoadMore?: () => void;
 }
 
@@ -87,6 +90,22 @@ function getHeaderMeta(
           description:
             'A random selection of 20 unplayed tracks — finished tracks are replaced with new ones automatically.',
           seed: 'smart-never-played',
+        };
+      case 'newest_tracks':
+        return {
+          kicker: 'Smart Playlist · Live Query',
+          title: 'Newest Tracks',
+          description:
+            'Up to 20 of the most recently added tracks in your library ordered newest-first.',
+          seed: 'smart-newest-tracks',
+        };
+      case 'random_mix':
+        return {
+          kicker: 'Smart Playlist · Live Query',
+          title: 'Random Mix',
+          description:
+            'A random selection of 20 tracks from your library — finished tracks are replaced with new ones automatically.',
+          seed: 'smart-random-mix',
         };
       case 'forgotten':
         return {
@@ -158,8 +177,10 @@ export function TrackLibraryView({
   onToggleLike,
   onSelectFolder,
   onResumeSavedFolder,
+  onAddToQueue,
   onAddTrackToPlaylist,
   onRemoveTrackFromPlaylist,
+  onRemoveTrackFromSmartPlaylist,
   onLoadMore,
 }: TrackLibraryViewProps) {
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<number | null>(null);
@@ -439,7 +460,7 @@ export function TrackLibraryView({
                       {renderSortIcon('duration_sec')}
                     </button>
                   </th>
-                  <th className="py-3 pr-2 w-9" aria-label="Playlist actions" />
+                  <th className="py-3 pr-2 w-24 text-right" aria-label="Track actions" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-white/[0.04]">
@@ -556,21 +577,21 @@ export function TrackLibraryView({
                       </td>
 
                       <td className="py-2.5 pr-2 relative">
-                        {viewKind === 'playlist' && playlist ? (
+                        <div className="flex items-center justify-end gap-0.5">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onRemoveTrackFromPlaylist(playlist.id, track.id);
+                              onAddToQueue(track);
                             }}
-                            className="opacity-0 group-hover:opacity-100 p-1 rounded text-slate-400 hover:text-rose-500 transition-opacity"
-                            title="Remove from playlist"
-                            aria-label="Remove from playlist"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-opacity"
+                            title="Add to queue"
+                            aria-label={`Add ${track.title} to queue`}
                           >
-                            <Trash2 size={14} />
+                            <ListEnd size={14} />
                           </button>
-                        ) : (
-                          playlists.length > 0 && (
+
+                          {viewKind !== 'playlist' && playlists.length > 0 && (
                             <div className="relative">
                               <button
                                 type="button"
@@ -580,7 +601,11 @@ export function TrackLibraryView({
                                     playlistMenuTrackId === track.id ? null : track.id
                                   );
                                 }}
-                                className="opacity-0 group-hover:opacity-100 p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-white transition-opacity"
+                                className={`p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-white transition-opacity ${
+                                  playlistMenuTrackId === track.id
+                                    ? 'opacity-100 text-slate-900 dark:text-white'
+                                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                }`}
                                 title="Add to playlist"
                                 aria-label="Add to playlist"
                               >
@@ -610,8 +635,38 @@ export function TrackLibraryView({
                                 </div>
                               )}
                             </div>
-                          )
-                        )}
+                          )}
+
+                          {viewKind === 'playlist' && playlist && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRemoveTrackFromPlaylist(playlist.id, track.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-slate-400 hover:text-rose-500 transition-opacity"
+                              title="Remove from playlist"
+                              aria-label="Remove from playlist"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+
+                          {viewKind === 'smart' && smartKey && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRemoveTrackFromSmartPlaylist(smartKey, track.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-slate-400 hover:text-rose-500 transition-opacity"
+                              title="Remove from smart playlist"
+                              aria-label="Remove from smart playlist"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

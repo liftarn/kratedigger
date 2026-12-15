@@ -32,9 +32,11 @@ public enum SmartPlaylistType
 {
     Library,
     NeverPlayed,
+    NewestTracks,
     ForgottenTracks,
     RecentlyPlayed,
-    LovedTracks
+    LovedTracks,
+    RandomMix
 }
 
 public enum NavDestinationKind
@@ -373,6 +375,7 @@ public sealed partial class TrackItem : ObservableObject
     [ObservableProperty] private bool _isCurrent;
     [ObservableProperty] private bool _isCurrentlyPlaying;
     [ObservableProperty] private bool _isInUserPlaylist;
+    [ObservableProperty] private bool _canRemoveFromCurrentList;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HeartGlyph))]
@@ -500,9 +503,11 @@ public sealed partial class PlaylistItem : ObservableObject
 public sealed record SmartPlaylistCounts(
     int Library,
     int NeverPlayed,
+    int NewestTracks,
     int Forgotten,
     int RecentlyPlayed,
-    int Loved
+    int Loved,
+    int RandomMix
 );
 
 public sealed record LibraryQuerySummary(

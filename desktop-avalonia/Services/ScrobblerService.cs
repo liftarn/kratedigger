@@ -28,6 +28,8 @@ public sealed class ScrobblerService
     private const string LibreFmAuthPage = "https://libre.fm/api/auth/";
     private const string ListenBrainzSubmitUrl = "https://api.listenbrainz.org/1/submit-listens";
     private const string ListenBrainzValidateUrl = "https://api.listenbrainz.org/1/validate-token";
+    private const string ListenBrainzFeedbackUrl = "https://api.listenbrainz.org/1/feedback/recording-feedback";
+    private const string ListenBrainzLookupUrl = "https://api.listenbrainz.org/1/metadata/lookup/";
 
     private static readonly Regex ExactUuidRegex = new(
         @"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -59,7 +61,7 @@ public sealed class ScrobblerService
     {
         _db = db;
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("KrateDigger/1.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("Kratedigger/1.0");
     }
 
     private static (string Key, string Secret) GetBuiltInLastFmCredentials()
@@ -458,6 +460,94 @@ public sealed class ScrobblerService
                     ["sk"] = provider.SessionKey
                 };
                 if (recMbid is not null) form["mbid"] = recMbid;
+                form["api_sig"] = SignParams(form, provider.ApiSecret);
+                form["format"] = "json";
+
+                var endpoint = provider.Kind == ScrobbleProviderKind.LibreFm ? LibreFmEndpoint : LastFmEndpoint;
+                try { await _http.PostAsync(endpoint, new FormUrlEncodedContent(form)); } catch { /* Non-fatal */ }
+            }
+        }
+    }
+
+    private async Task<string?> ResolveListenBrainzRecordingMbidAsync(
+        string userToken,
+        string artist,
+        string title,
+        string? album)
+    {
+        if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title)) return null;
+        try
+        {
+            var qs = $"artist_name={Uri.EscapeDataString(artist.Trim())}&recording_name={Uri.EscapeDataString(title.Trim())}";
+            var cleanAlbum = album?.Trim();
+            if (!string.IsNullOrWhiteSpace(cleanAlbum) &&
+                !string.Equals(cleanAlbum, "Unknown Album", StringComparison.OrdinalIgnoreCase))
+            {
+                qs += $"&release_name={Uri.EscapeDataString(cleanAlbum)}";
+            }
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{ListenBrainzLookupUrl}?{qs}");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Token", userToken);
+            using var res = await _http.SendAsync(req);
+            if (!res.IsSuccessStatusCode) return null;
+            var json = await res.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("recording_mbid", out var mbidEl) &&
+                mbidEl.ValueKind == JsonValueKind.String)
+            {
+                return CleanSingleMbid(mbidEl.GetString());
+            }
+        }
+        catch
+        {
+            // Non-fatal
+        }
+        return null;
+    }
+
+    public async Task SendLoveFeedbackAsync(TrackItem track, bool loved)
+    {
+        var storedMbid = CleanSingleMbid(track.MbidRecording);
+
+        foreach (var provider in _db.GetProviders().Where(p => p.Enabled))
+        {
+            if (provider.Kind == ScrobbleProviderKind.ListenBrainz)
+            {
+                if (string.IsNullOrWhiteSpace(provider.UserToken)) continue;
+                var recMbid = storedMbid ?? await ResolveListenBrainzRecordingMbidAsync(
+                    provider.UserToken,
+                    track.Artist,
+                    track.Title,
+                    track.Album);
+                if (recMbid is null) continue;
+
+                var payload = new
+                {
+                    recording_mbid = recMbid,
+                    score = loved ? 1 : 0
+                };
+                using var req = new HttpRequestMessage(HttpMethod.Post, ListenBrainzFeedbackUrl);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Token", provider.UserToken);
+                req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+                try { await _http.SendAsync(req); } catch { /* Non-fatal */ }
+            }
+            else
+            {
+                EnsureEffectiveAppCredentials(provider);
+                if (string.IsNullOrWhiteSpace(provider.ApiKey) ||
+                    string.IsNullOrWhiteSpace(provider.ApiSecret) ||
+                    string.IsNullOrWhiteSpace(provider.SessionKey))
+                {
+                    continue;
+                }
+
+                var form = new Dictionary<string, string>
+                {
+                    ["method"] = loved ? "track.love" : "track.unlove",
+                    ["artist"] = track.Artist,
+                    ["track"] = track.Title,
+                    ["api_key"] = provider.ApiKey,
+                    ["sk"] = provider.SessionKey
+                };
                 form["api_sig"] = SignParams(form, provider.ApiSecret);
                 form["format"] = "json";
 

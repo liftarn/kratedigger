@@ -16,6 +16,8 @@ const LASTFM_AUTH_PAGE = 'https://www.last.fm/api/auth/';
 const LIBREFM_AUTH_PAGE = 'https://libre.fm/api/auth/';
 const LISTENBRAINZ_SUBMIT_URL = 'https://api.listenbrainz.org/1/submit-listens';
 const LISTENBRAINZ_VALIDATE_URL = 'https://api.listenbrainz.org/1/validate-token';
+const LISTENBRAINZ_FEEDBACK_URL = 'https://api.listenbrainz.org/1/feedback/recording-feedback';
+const LISTENBRAINZ_LOOKUP_URL = 'https://api.listenbrainz.org/1/metadata/lookup/';
 
 function resolveAudioScrobblerAppCredentials(
   providerId: 'lastfm' | 'librefm',
@@ -657,13 +659,82 @@ export async function retryQueuedScrobbles(): Promise<{
   return { attempted, sent, failed };
 }
 
-export async function sendLoveFeedback(
+async function resolveListenBrainzRecordingMbid(
+  userToken: string,
   artist: string,
   title: string,
+  album?: string | null
+): Promise<string | undefined> {
+  if (!artist.trim() || !title.trim()) return undefined;
+  const qs = new URLSearchParams({
+    artist_name: artist.trim(),
+    recording_name: title.trim(),
+  });
+  const cleanAlbum = album?.trim();
+  if (cleanAlbum && cleanAlbum.toLowerCase() !== 'unknown album') {
+    qs.set('release_name', cleanAlbum);
+  }
+  try {
+    const res = await fetch(`${LISTENBRAINZ_LOOKUP_URL}?${qs.toString()}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Token ${userToken}`,
+        'User-Agent': 'Kratedigger/1.0',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return undefined;
+    const json = (await res.json()) as { recording_mbid?: string | null };
+    return cleanSingleMbid(json.recording_mbid);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function sendLoveFeedback(
+  track: {
+    artist: string;
+    title: string;
+    album?: string | null;
+    mbid_recording?: string | null;
+  },
   loved: boolean
 ): Promise<void> {
   const providers = getScrobbleProvidersInternal().filter((p) => p.enabled);
+  const storedMbid = cleanSingleMbid(track.mbid_recording);
+
   for (const p of providers) {
+    if (p.id === 'listenbrainz') {
+      if (!p.user_token) continue;
+      const recordingMbid =
+        storedMbid ??
+        (await resolveListenBrainzRecordingMbid(
+          p.user_token,
+          track.artist,
+          track.title,
+          track.album
+        ));
+      if (!recordingMbid) continue;
+      try {
+        await fetch(LISTENBRAINZ_FEEDBACK_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `Token ${p.user_token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': 'Kratedigger/1.0',
+          },
+          body: JSON.stringify({
+            recording_mbid: recordingMbid,
+            score: loved ? 1 : 0,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+      } catch {
+        // Non-fatal
+      }
+      continue;
+    }
+
     if (p.id === 'lastfm' || p.id === 'librefm') {
       const { apiKey, apiSecret } = resolveAudioScrobblerAppCredentials(p.id, p);
       if (!apiKey || !apiSecret || !p.session_key) continue;
@@ -671,8 +742,8 @@ export async function sendLoveFeedback(
         p.id,
         {
           method: loved ? 'track.love' : 'track.unlove',
-          artist,
-          track: title,
+          artist: track.artist,
+          track: track.title,
           api_key: apiKey,
           sk: p.session_key,
         },

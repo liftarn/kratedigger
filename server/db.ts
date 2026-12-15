@@ -12,6 +12,7 @@ import type {
   ScrobbleProviderView,
   ScrobbleQueueRecord,
   SmartPlaylistCounts,
+  SmartPlaylistKey,
   StatsPeriod,
   SyncResult,
   ThemeMode,
@@ -97,9 +98,22 @@ db.exec(`
     position INTEGER NOT NULL DEFAULT 0
   );
 
+  CREATE TABLE IF NOT EXISTS random_mix_selection (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0,
+    pending_removal INTEGER NOT NULL DEFAULT 0
+  );
+
   CREATE TABLE IF NOT EXISTS forgotten_selection (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
     position INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS smart_temp_exclusions (
+    playlist_key TEXT NOT NULL,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    excluded_at TEXT NOT NULL,
+    PRIMARY KEY (playlist_key, track_id)
   );
 
   CREATE TABLE IF NOT EXISTS play_events (
@@ -158,6 +172,7 @@ function ensureColumn(table: string, column: string, definition: string): void {
 ensureColumn('tracks', 'mbid_recording', 'TEXT');
 ensureColumn('tracks', 'mbid_release', 'TEXT');
 ensureColumn('tracks', 'mbid_artist', 'TEXT');
+ensureColumn('random_mix_selection', 'pending_removal', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('scrobble_queue', 'mbid_recording', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('scrobble_queue', 'mbid_release', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('scrobble_queue', 'mbid_artist', "TEXT NOT NULL DEFAULT ''");
@@ -419,6 +434,9 @@ export function syncLibraryTracks(input: {
             now,
             existing.id
           );
+          db.prepare(
+            "DELETE FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks' AND track_id = ?"
+          ).run(existing.id);
           if (existing.missing) {
             restored++;
           } else {
@@ -428,6 +446,12 @@ export function syncLibraryTracks(input: {
           unchanged++;
         }
       }
+    }
+
+    if (added > 0 || restored > 0) {
+      db.prepare(
+        "DELETE FROM smart_temp_exclusions WHERE playlist_key IN ('never_played', 'random_mix', 'forgotten')"
+      ).run();
     }
 
     if (input.fullScan) {
@@ -475,11 +499,15 @@ export function syncLibraryTracks(input: {
   };
 }
 
-function syncNeverPlayedSelection(preserveTrackId?: number): void {
+function syncNeverPlayedSelection(preserveTrackId?: number, excludeTrackId?: number): void {
   const targetCount = 20;
   const preserveId =
     typeof preserveTrackId === 'number' && Number.isFinite(preserveTrackId)
       ? preserveTrackId
+      : -1;
+  const excludeId =
+    typeof excludeTrackId === 'number' && Number.isFinite(excludeTrackId)
+      ? excludeTrackId
       : -1;
 
   const chk = db
@@ -489,9 +517,12 @@ function syncNeverPlayedSelection(preserveTrackId?: number): void {
         (SELECT COUNT(*)
          FROM never_played_selection nps
          JOIN tracks t ON t.id = nps.track_id
-         WHERE t.missing = 0 AND (t.play_count = 0 OR t.id = ?)) AS valid_count
+         WHERE t.missing = 0
+           AND t.id != ?
+           AND (t.play_count = 0 OR t.id = ?)
+           AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played')) AS valid_count
     `)
-    .get(preserveId) as { total_count: number; valid_count: number };
+    .get(excludeId, preserveId) as { total_count: number; valid_count: number };
 
   let currentCount = Number(chk?.total_count ?? 0);
   const validCount = Number(chk?.valid_count ?? 0);
@@ -503,10 +534,12 @@ function syncNeverPlayedSelection(preserveTrackId?: number): void {
   if (currentCount > validCount) {
     db.prepare(`
       DELETE FROM never_played_selection
-      WHERE track_id NOT IN (
+      WHERE track_id = ?
+         OR track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played')
+         OR track_id NOT IN (
         SELECT id FROM tracks WHERE missing = 0 AND (play_count = 0 OR id = ?)
       )
-    `).run(preserveId);
+    `).run(excludeId, preserveId);
     currentCount = validCount;
   }
 
@@ -516,11 +549,13 @@ function syncNeverPlayedSelection(preserveTrackId?: number): void {
         SELECT id
         FROM tracks
         WHERE missing = 0 AND play_count = 0
+          AND id != ?
           AND id NOT IN (SELECT track_id FROM never_played_selection)
+          AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played')
         ORDER BY RANDOM()
         LIMIT ?
       `)
-      .all(targetCount - currentCount) as Array<{ id: number }>;
+      .all(excludeId, targetCount - currentCount) as Array<{ id: number }>;
 
     if (candidates.length > 0) {
       const maxRow = db
@@ -556,7 +591,10 @@ function syncForgottenSelection(excludeTrackId?: number): void {
           (SELECT COUNT(*)
            FROM forgotten_selection fs
            JOIN tracks t ON t.id = fs.track_id
-           WHERE t.missing = 0 AND t.play_count > 0 AND t.last_played_at IS NOT NULL) AS valid_count
+           WHERE t.missing = 0
+             AND t.play_count > 0
+             AND t.last_played_at IS NOT NULL
+             AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')) AS valid_count
       `)
       .get() as { total_count: number; valid_count: number };
     if (
@@ -571,6 +609,7 @@ function syncForgottenSelection(excludeTrackId?: number): void {
     db.prepare(`
       DELETE FROM forgotten_selection
       WHERE track_id = ?
+         OR track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
          OR track_id NOT IN (
         SELECT id FROM tracks WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
       )
@@ -578,7 +617,8 @@ function syncForgottenSelection(excludeTrackId?: number): void {
   } else {
     db.exec(`
       DELETE FROM forgotten_selection
-      WHERE track_id NOT IN (
+      WHERE track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
+         OR track_id NOT IN (
         SELECT id FROM tracks WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
       )
     `);
@@ -605,6 +645,7 @@ function syncForgottenSelection(excludeTrackId?: number): void {
       FROM tracks
       WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
         AND id NOT IN (SELECT track_id FROM forgotten_selection)
+        AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
       ORDER BY ${orderExpr}
       LIMIT ?
     `);
@@ -631,6 +672,86 @@ function syncForgottenSelection(excludeTrackId?: number): void {
   }
 }
 
+function syncRandomMixSelection(preserveTrackId?: number, excludeTrackId?: number): void {
+  const targetCount = 20;
+  const preserveId =
+    typeof preserveTrackId === 'number' && Number.isFinite(preserveTrackId)
+      ? preserveTrackId
+      : -1;
+  const excludeId =
+    typeof excludeTrackId === 'number' && Number.isFinite(excludeTrackId)
+      ? excludeTrackId
+      : -1;
+
+  const chk = db
+    .prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM random_mix_selection) AS total_count,
+        (SELECT COUNT(*)
+         FROM random_mix_selection rms
+         JOIN tracks t ON t.id = rms.track_id
+         WHERE t.missing = 0
+           AND t.id != ?
+           AND (rms.pending_removal = 0 OR t.id = ?)
+           AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix')) AS valid_count
+    `)
+    .get(excludeId, preserveId) as { total_count: number; valid_count: number };
+
+  let currentCount = Number(chk?.total_count ?? 0);
+  const validCount = Number(chk?.valid_count ?? 0);
+
+  if (currentCount === validCount && currentCount === targetCount) {
+    return;
+  }
+
+  if (currentCount > validCount) {
+    db.prepare(`
+      DELETE FROM random_mix_selection
+      WHERE track_id = ?
+         OR (pending_removal = 1 AND track_id != ?)
+         OR track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix')
+         OR track_id NOT IN (SELECT id FROM tracks WHERE missing = 0)
+    `).run(excludeId, preserveId);
+    currentCount = validCount;
+  }
+
+  if (currentCount < targetCount) {
+    const candidates = db
+      .prepare(`
+        SELECT id
+        FROM tracks
+        WHERE missing = 0
+          AND id != ?
+          AND id NOT IN (SELECT track_id FROM random_mix_selection)
+          AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix')
+        ORDER BY RANDOM()
+        LIMIT ?
+      `)
+      .all(excludeId, targetCount - currentCount) as Array<{ id: number }>;
+
+    if (candidates.length > 0) {
+      const maxRow = db
+        .prepare('SELECT COALESCE(MAX(position), -1) AS max_pos FROM random_mix_selection')
+        .get() as { max_pos: number };
+      let nextPos = Number(maxRow?.max_pos ?? -1) + 1;
+
+      const insertStmt = db.prepare(
+        'INSERT OR IGNORE INTO random_mix_selection (track_id, position, pending_removal) VALUES (?, ?, 0)'
+      );
+      for (const row of candidates) {
+        insertStmt.run(Number(row.id), nextPos++);
+      }
+    }
+  } else if (currentCount > targetCount) {
+    db.prepare(`
+      DELETE FROM random_mix_selection
+      WHERE track_id NOT IN (
+        SELECT track_id FROM random_mix_selection ORDER BY position ASC LIMIT ?
+      )
+    `).run(targetCount);
+  }
+}
+
 export function getTracks(params: {
   view?: string;
   playlistId?: number;
@@ -640,6 +761,7 @@ export function getTracks(params: {
   dir?: string;
   limit?: number;
   preserveNeverPlayedId?: number;
+  preserveRandomMixId?: number;
 }): {
   tracks: TrackRecord[];
   totalCount: number;
@@ -650,6 +772,11 @@ export function getTracks(params: {
     typeof params.preserveNeverPlayedId === 'number' &&
     Number.isFinite(params.preserveNeverPlayedId)
       ? params.preserveNeverPlayedId
+      : -1;
+  const preserveRandomId =
+    typeof params.preserveRandomMixId === 'number' &&
+    Number.isFinite(params.preserveRandomMixId)
+      ? params.preserveRandomMixId
       : -1;
 
   const conditions: string[] = ['t.missing = 0'];
@@ -675,20 +802,34 @@ export function getTracks(params: {
         values.push(preserveId);
         defaultOrder = 'nps.position ASC';
         break;
+      case 'random_mix':
+        syncRandomMixSelection(preserveRandomId > 0 ? preserveRandomId : undefined);
+        joinClause = 'INNER JOIN random_mix_selection rms ON rms.track_id = t.id';
+        conditions.push('(rms.pending_removal = 0 OR t.id = ?)');
+        values.push(preserveRandomId);
+        defaultOrder = 'rms.position ASC';
+        break;
       case 'forgotten':
         syncForgottenSelection();
         joinClause = 'INNER JOIN forgotten_selection fs ON fs.track_id = t.id';
         conditions.push('t.play_count > 0 AND t.last_played_at IS NOT NULL');
         defaultOrder = 'fs.position ASC';
         break;
+      case 'newest_tracks':
+        fromClause =
+          "(SELECT * FROM tracks WHERE missing = 0 AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks') ORDER BY indexed_at DESC, id DESC LIMIT 20) t";
+        defaultOrder = 't.indexed_at DESC, t.id DESC';
+        break;
       case 'recently_played':
         fromClause =
-          '(SELECT * FROM tracks WHERE missing = 0 AND last_played_at IS NOT NULL ORDER BY last_played_at DESC LIMIT 20) t';
+          "(SELECT * FROM tracks WHERE missing = 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played') ORDER BY last_played_at DESC LIMIT 20) t";
         conditions.push('t.last_played_at IS NOT NULL');
         defaultOrder = 't.last_played_at DESC';
         break;
       case 'loved':
-        conditions.push('t.is_liked = 1');
+        conditions.push(
+          "t.is_liked = 1 AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved')"
+        );
         defaultOrder = 'COALESCE(t.last_played_at, t.indexed_at) DESC, t.title ASC';
         break;
       default:
@@ -736,6 +877,8 @@ export function getTracks(params: {
   const queryValues = [...values];
   if (
     params.view === 'never_played' ||
+    params.view === 'newest_tracks' ||
+    params.view === 'random_mix' ||
     params.view === 'forgotten' ||
     params.view === 'recently_played'
   ) {
@@ -812,14 +955,47 @@ export function getSmartCounts(preserveNeverPlayedId?: number): SmartPlaylistCou
         COUNT(*) AS library,
         SUM(
           CASE
-            WHEN play_count = 0
+            WHEN (
+              play_count = 0
               OR (id = ? AND id IN (SELECT track_id FROM never_played_selection))
+            )
+            AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played')
             THEN 1 ELSE 0
           END
         ) AS never_played,
-        SUM(CASE WHEN play_count > 0 AND last_played_at IS NOT NULL THEN 1 ELSE 0 END) AS forgotten,
-        SUM(CASE WHEN last_played_at IS NOT NULL THEN 1 ELSE 0 END) AS recently_played,
-        SUM(CASE WHEN is_liked = 1 THEN 1 ELSE 0 END) AS loved
+        SUM(
+          CASE
+            WHEN id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')
+            THEN 1 ELSE 0
+          END
+        ) AS newest_tracks,
+        SUM(
+          CASE
+            WHEN id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix')
+            THEN 1 ELSE 0
+          END
+        ) AS random_mix,
+        SUM(
+          CASE
+            WHEN play_count > 0 AND last_played_at IS NOT NULL
+              AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
+            THEN 1 ELSE 0
+          END
+        ) AS forgotten,
+        SUM(
+          CASE
+            WHEN last_played_at IS NOT NULL
+              AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')
+            THEN 1 ELSE 0
+          END
+        ) AS recently_played,
+        SUM(
+          CASE
+            WHEN is_liked = 1
+              AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved')
+            THEN 1 ELSE 0
+          END
+        ) AS loved
       FROM tracks
       WHERE missing = 0
     `)
@@ -828,6 +1004,8 @@ export function getSmartCounts(preserveNeverPlayedId?: number): SmartPlaylistCou
   return {
     library: Number(row.library ?? 0),
     never_played: Math.min(20, Number(row.never_played ?? 0)),
+    newest_tracks: Math.min(20, Number(row.newest_tracks ?? 0)),
+    random_mix: Math.min(20, Number(row.random_mix ?? 0)),
     forgotten: Math.min(20, Number(row.forgotten ?? 0)),
     recently_played: Math.min(20, Number(row.recently_played ?? 0)),
     loved: Number(row.loved ?? 0),
@@ -836,6 +1014,63 @@ export function getSmartCounts(preserveNeverPlayedId?: number): SmartPlaylistCou
 
 export function finalizeNeverPlayedSelection(): SmartPlaylistCounts {
   syncNeverPlayedSelection();
+  return getSmartCounts();
+}
+
+export function finalizeRandomMixSelection(excludeTrackId?: number): SmartPlaylistCounts {
+  syncRandomMixSelection(undefined, excludeTrackId);
+  return getSmartCounts();
+}
+
+export function removeTrackFromSmartPlaylist(
+  view: SmartPlaylistKey,
+  trackId: number
+): SmartPlaylistCounts {
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (view === 'never_played') {
+      db.prepare('DELETE FROM never_played_selection WHERE track_id = ?').run(trackId);
+      syncNeverPlayedSelection(undefined, trackId);
+      const selCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM never_played_selection')
+        .get() as { cnt: number };
+      if (Number(selCount?.cnt ?? 0) < 20) {
+        db.prepare(
+          'INSERT OR REPLACE INTO smart_temp_exclusions (playlist_key, track_id, excluded_at) VALUES (?, ?, ?)'
+        ).run(view, trackId, now);
+      }
+    } else if (view === 'random_mix') {
+      db.prepare('DELETE FROM random_mix_selection WHERE track_id = ?').run(trackId);
+      syncRandomMixSelection(undefined, trackId);
+      const selCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM random_mix_selection')
+        .get() as { cnt: number };
+      if (Number(selCount?.cnt ?? 0) < 20) {
+        db.prepare(
+          'INSERT OR REPLACE INTO smart_temp_exclusions (playlist_key, track_id, excluded_at) VALUES (?, ?, ?)'
+        ).run(view, trackId, now);
+      }
+    } else if (view === 'forgotten') {
+      syncForgottenSelection(trackId);
+      const selCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM forgotten_selection')
+        .get() as { cnt: number };
+      if (Number(selCount?.cnt ?? 0) < 20) {
+        db.prepare(
+          'INSERT OR REPLACE INTO smart_temp_exclusions (playlist_key, track_id, excluded_at) VALUES (?, ?, ?)'
+        ).run(view, trackId, now);
+      }
+    } else if (view === 'newest_tracks' || view === 'recently_played' || view === 'loved') {
+      db.prepare(
+        'INSERT OR REPLACE INTO smart_temp_exclusions (playlist_key, track_id, excluded_at) VALUES (?, ?, ?)'
+      ).run(view, trackId, now);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
   return getSmartCounts();
 }
 
@@ -848,14 +1083,18 @@ export function toggleTrackLike(trackId: number): TrackRecord | null {
     new Date().toISOString(),
     trackId
   );
+  db.prepare("DELETE FROM smart_temp_exclusions WHERE playlist_key = 'loved' AND track_id = ?").run(
+    trackId
+  );
   return getTrackById(trackId);
 }
 
 export function recordTrackPlay(
   trackId: number,
   durationListenedSec: number,
-  deferNeverPlayedRemoval = false
-): TrackRecord | null {
+  deferNeverPlayedRemoval = false,
+  deferRandomMixRemoval = false
+): { track: TrackRecord; wasInRandomMix: boolean } | null {
   const existing = getTrackById(trackId);
   if (!existing) return null;
   const now = new Date().toISOString();
@@ -863,6 +1102,7 @@ export function recordTrackPlay(
     ? Math.max(0, durationListenedSec)
     : existing.duration_sec;
 
+  let wasInRandomMix = false;
   db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare(
@@ -871,21 +1111,44 @@ export function recordTrackPlay(
     db.prepare(
       'INSERT INTO play_events (track_id, played_at, duration_listened_sec) VALUES (?, ?, ?)'
     ).run(trackId, now, safeDuration);
+    db.prepare(
+      "DELETE FROM smart_temp_exclusions WHERE playlist_key = 'recently_played' AND track_id = ?"
+    ).run(trackId);
     syncNeverPlayedSelection(deferNeverPlayedRemoval ? trackId : undefined);
+
+    const inMixRow = db
+      .prepare('SELECT 1 AS found FROM random_mix_selection WHERE track_id = ? LIMIT 1')
+      .get(trackId) as { found?: number } | undefined;
+    wasInRandomMix = Boolean(inMixRow?.found);
+
+    if (wasInRandomMix) {
+      if (deferRandomMixRemoval) {
+        db.prepare('UPDATE random_mix_selection SET pending_removal = 1 WHERE track_id = ?').run(
+          trackId
+        );
+        syncRandomMixSelection(trackId);
+      } else {
+        syncRandomMixSelection(undefined, trackId);
+      }
+    }
+
     syncForgottenSelection(trackId);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
   }
-  return getTrackById(trackId);
+  const updated = getTrackById(trackId);
+  return updated ? { track: updated, wasInRandomMix } : null;
 }
 
 export function clearLibrary(): void {
   db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare('DELETE FROM never_played_selection').run();
+    db.prepare('DELETE FROM random_mix_selection').run();
     db.prepare('DELETE FROM forgotten_selection').run();
+    db.prepare('DELETE FROM smart_temp_exclusions').run();
     db.prepare('DELETE FROM play_events').run();
     db.prepare('DELETE FROM playlist_tracks').run();
     db.prepare('DELETE FROM tracks').run();
@@ -1680,6 +1943,7 @@ export function importClementineDatabase(clementineDbPath: string): ClementineIm
         db.prepare('DELETE FROM forgotten_selection').run();
       }
       syncNeverPlayedSelection();
+      syncRandomMixSelection();
       syncForgottenSelection();
       db.exec('COMMIT');
     } catch (err) {

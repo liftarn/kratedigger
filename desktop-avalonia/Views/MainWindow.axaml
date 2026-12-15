@@ -5,7 +5,7 @@
         xmlns:views="using:KrateDigger.Views"
         x:Class="KrateDigger.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="KrateDigger"
+        Title="Kratedigger"
         Icon="avares://KrateDigger/Assets/kratedigger.ico"
         Width="1360" Height="860"
         MinWidth="1024" MinHeight="660"
@@ -105,6 +105,19 @@
                 </Button>
 
                 <Button Classes="nav-btn"
+                        Classes.active="{Binding IsNewestTracksActive}"
+                        Command="{Binding SelectSmartPlaylistCommand}"
+                        CommandParameter="{x:Static models:SmartPlaylistType.NewestTracks}">
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
+                              Data="M19,19H5V8H19M19,3H18V1H16V3H8V1H6V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5A2,2 0 0,0 19,3M12,17H14V14H17V12H14V9H12V12H9V14H12V17Z" />
+                    <TextBlock Grid.Column="1" Text="Newest Tracks" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="{Binding NewestTracksCount}" FontFamily="Monospace" FontSize="11.5"
+                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                  </Grid>
+                </Button>
+
+                <Button Classes="nav-btn"
                         Classes.active="{Binding IsForgottenActive}"
                         Command="{Binding SelectSmartPlaylistCommand}"
                         CommandParameter="{x:Static models:SmartPlaylistType.ForgottenTracks}">
@@ -139,6 +152,19 @@
                               Data="M12,21.35L10.55,20.03C5.4,15.36 2,12.27 2,8.5C2,5.41 4.42,3 7.5,3C9.24,3 10.91,3.81 12,5.08C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.41 22,8.5C22,12.27 18.6,15.36 13.45,20.03L12,21.35Z" />
                     <TextBlock Grid.Column="1" Text="Loved Tracks" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="2" Text="{Binding LovedCount}" FontFamily="Monospace" FontSize="11.5"
+                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                  </Grid>
+                </Button>
+
+                <Button Classes="nav-btn"
+                        Classes.active="{Binding IsRandomMixActive}"
+                        Command="{Binding SelectSmartPlaylistCommand}"
+                        CommandParameter="{x:Static models:SmartPlaylistType.RandomMix}">
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
+                              Data="M14.83,13.41L13.42,14.82L16.55,17.95L14.5,20H20V14.5L17.96,16.54L14.83,13.41M14.5,4L16.54,6.04L4,18.59L5.41,20L17.96,7.46L20,9.5V4M10.59,9.17L5.41,4L4,5.41L9.17,10.58L10.59,9.17Z" />
+                    <TextBlock Grid.Column="1" Text="Random Mix" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="{Binding RandomMixCount}" FontFamily="Monospace" FontSize="11.5"
                                Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
@@ -362,7 +388,7 @@
 
             <Button Classes="play-circle"
                     Command="{Binding TogglePlayPauseCommand}"
-                    IsEnabled="{Binding HasCurrentTrack}"
+                    IsEnabled="{Binding CanTogglePlayPause}"
                     ToolTip.Tip="Play / Pause">
               <Panel>
                 <PathIcon IsVisible="{Binding !IsPlaying}"
@@ -471,6 +497,46 @@
                   VerticalAlignment="Center" />
         </StackPanel>
       </Grid>
+    </Border>
+
+    <!-- Delete Playlist Confirmation Modal -->
+    <Border Grid.Row="0"
+            Grid.RowSpan="2"
+            ZIndex="50"
+            IsVisible="{Binding HasPendingDeletePlaylist}"
+            Background="#8C000000"
+            PointerPressed="OnDeleteOverlayPointerPressed">
+      <Border Width="380"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              CornerRadius="14"
+              Padding="22"
+              Background="{DynamicResource CardBgBrush}"
+              BorderBrush="{DynamicResource SubtleBorderBrush}"
+              BorderThickness="1"
+              BoxShadow="0 16 40 0 #60000000">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Delete playlist?"
+                     FontSize="16"
+                     FontWeight="SemiBold" />
+          <TextBlock Text="{Binding DeletePlaylistPrompt}"
+                     FontSize="13"
+                     Foreground="{DynamicResource TextSecondaryBrush}"
+                     TextWrapping="Wrap"
+                     LineHeight="19" />
+          <StackPanel Orientation="Horizontal"
+                      HorizontalAlignment="Right"
+                      Spacing="8"
+                      Margin="0,6,0,0">
+            <Button Classes="btn-secondary"
+                    Content="Cancel"
+                    Command="{Binding CancelDeletePlaylistCommand}" />
+            <Button Classes="btn-danger"
+                    Content="Delete"
+                    Command="{Binding ConfirmDeletePlaylistCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
     </Border>
   </Grid>
 </Window>

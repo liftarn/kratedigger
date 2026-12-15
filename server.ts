@@ -5,13 +5,19 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import type { ScrobbleProviderId, StatsPeriod, TrackUpsertInput } from './src/types/music.ts';
+import type {
+  ScrobbleProviderId,
+  SmartPlaylistKey,
+  StatsPeriod,
+  TrackUpsertInput,
+} from './src/types/music.ts';
 import {
   addTrackToPlaylist,
   clearLibrary,
   createPlaylist,
   deletePlaylist,
   finalizeNeverPlayedSelection,
+  finalizeRandomMixSelection,
   getLibraryStats,
   getPlaylists,
   getScrobbleProvidersView,
@@ -23,6 +29,7 @@ import {
   getTracks,
   importClementineDatabase,
   removeTrackFromPlaylist,
+  removeTrackFromSmartPlaylist,
   recordTrackPlay,
   syncLibraryTracks,
   toggleTrackLike,
@@ -169,6 +176,11 @@ async function startServer() {
       req.query.preserveNeverPlayedId !== ''
         ? Number(req.query.preserveNeverPlayedId)
         : undefined;
+    const preserveRandomMixId =
+      typeof req.query.preserveRandomMixId === 'string' &&
+      req.query.preserveRandomMixId !== ''
+        ? Number(req.query.preserveRandomMixId)
+        : undefined;
 
     const result = getTracks({
       view,
@@ -179,6 +191,7 @@ async function startServer() {
       dir,
       limit,
       preserveNeverPlayedId,
+      preserveRandomMixId,
     });
     const counts = getSmartCounts(preserveNeverPlayedId);
     res.json({
@@ -195,6 +208,39 @@ async function startServer() {
     res.json({ ok: true, counts });
   });
 
+  app.post('/api/smart/random-mix/sync', (req, res) => {
+    const body = (req.body ?? {}) as { excludeTrackId?: unknown };
+    const excludeTrackId =
+      typeof body.excludeTrackId === 'number' && Number.isFinite(body.excludeTrackId)
+        ? body.excludeTrackId
+        : undefined;
+    const counts = finalizeRandomMixSelection(excludeTrackId);
+    res.json({ ok: true, counts });
+  });
+
+  app.delete('/api/smart/:view/tracks/:trackId', (req, res) => {
+    const view = req.params.view as SmartPlaylistKey;
+    const validViews: SmartPlaylistKey[] = [
+      'never_played',
+      'newest_tracks',
+      'random_mix',
+      'forgotten',
+      'recently_played',
+      'loved',
+    ];
+    if (!validViews.includes(view)) {
+      res.status(400).json({ error: 'Invalid smart playlist key' });
+      return;
+    }
+    const trackId = Number(req.params.trackId);
+    if (!Number.isFinite(trackId)) {
+      res.status(400).json({ error: 'Invalid track ID' });
+      return;
+    }
+    const counts = removeTrackFromSmartPlaylist(view, trackId);
+    res.json({ ok: true, counts });
+  });
+
   app.post('/api/tracks/:id/like', async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) {
@@ -206,7 +252,15 @@ async function startServer() {
       res.status(404).json({ error: 'Track not found' });
       return;
     }
-    sendLoveFeedback(updated.artist, updated.title, updated.is_liked).catch(() => {});
+    sendLoveFeedback(
+      {
+        artist: updated.artist,
+        title: updated.title,
+        album: updated.album,
+        mbid_recording: updated.mbid_recording,
+      },
+      updated.is_liked
+    ).catch(() => {});
     res.json({ track: updated, counts: getSmartCounts() });
   });
 
@@ -220,16 +274,24 @@ async function startServer() {
       durationListenedSec?: unknown;
       scrobble?: unknown;
       deferNeverPlayedRemoval?: unknown;
+      deferRandomMixRemoval?: unknown;
     };
     const durationListenedSec =
       typeof body.durationListenedSec === 'number' ? body.durationListenedSec : 0;
     const deferNeverPlayedRemoval = Boolean(body.deferNeverPlayedRemoval);
+    const deferRandomMixRemoval = Boolean(body.deferRandomMixRemoval);
 
-    const updated = recordTrackPlay(id, durationListenedSec, deferNeverPlayedRemoval);
-    if (!updated) {
+    const recordResult = recordTrackPlay(
+      id,
+      durationListenedSec,
+      deferNeverPlayedRemoval,
+      deferRandomMixRemoval
+    );
+    if (!recordResult) {
       res.status(404).json({ error: 'Track not found' });
       return;
     }
+    const { track: updated, wasInRandomMix } = recordResult;
 
     let scrobbleResults: Array<{
       provider: ScrobbleProviderId;
@@ -251,6 +313,7 @@ async function startServer() {
 
     res.json({
       track: updated,
+      wasInRandomMix,
       counts: getSmartCounts(deferNeverPlayedRemoval ? id : undefined),
       scrobbleResults,
     });

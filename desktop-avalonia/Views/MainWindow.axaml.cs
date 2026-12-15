@@ -11,6 +11,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        KeyDown += OnWindowKeyDown;
     }
 
     private void OnPlaylistClicked(object? sender, RoutedEventArgs e)
@@ -27,7 +28,27 @@ public partial class MainWindow : Window
         if (DataContext is not MainWindowViewModel vm) return;
         if (sender is Control { Tag: PlaylistItem playlist })
         {
-            vm.DeletePlaylist(playlist);
+            vm.RequestDeletePlaylist(playlist);
+        }
+    }
+
+    private void OnDeleteOverlayPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (Equals(e.Source, sender))
+        {
+            vm.CancelDeletePlaylist();
+            e.Handled = true;
+        }
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (e.Key == Key.Escape && vm.HasPendingDeletePlaylist)
+        {
+            vm.CancelDeletePlaylist();
+            e.Handled = true;
         }
     }
 

@@ -153,6 +153,19 @@ public sealed class DatabaseService
                 position INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS random_mix_selection (
+                track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL DEFAULT 0,
+                pending_removal INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS smart_temp_exclusions (
+                playlist_key TEXT NOT NULL,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                excluded_at TEXT NOT NULL,
+                PRIMARY KEY (playlist_key, track_id)
+            );
+
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -210,6 +223,7 @@ public sealed class DatabaseService
         EnsureColumn(conn, "scrobble_queue", "mbid_recording", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(conn, "scrobble_queue", "mbid_release", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(conn, "scrobble_queue", "mbid_artist", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "random_mix_selection", "pending_removal", "INTEGER NOT NULL DEFAULT 0");
 
         using var repairCmd = conn.CreateCommand();
         repairCmd.CommandText = @"
@@ -390,9 +404,25 @@ public sealed class DatabaseService
                 upd.Parameters.AddWithValue("$id", id);
                 upd.ExecuteNonQuery();
 
+                using (var clearNew = conn.CreateCommand())
+                {
+                    clearNew.Transaction = tx;
+                    clearNew.CommandText = "DELETE FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks' AND track_id = $id";
+                    clearNew.Parameters.AddWithValue("$id", id);
+                    clearNew.ExecuteNonQuery();
+                }
+
                 if (wasMissing) restored++;
                 else updated++;
             }
+        }
+
+        if (added > 0 || restored > 0)
+        {
+            using var clearDyn = conn.CreateCommand();
+            clearDyn.Transaction = tx;
+            clearDyn.CommandText = "DELETE FROM smart_temp_exclusions WHERE playlist_key IN ('never_played', 'random_mix', 'forgotten')";
+            clearDyn.ExecuteNonQuery();
         }
 
         if (fullScan)
@@ -447,41 +477,74 @@ public sealed class DatabaseService
                           play_count = 0
                           OR (id = $preserveId AND id IN (SELECT track_id FROM never_played_selection))
                       )
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played')
                 ) AS never_played,
-                COUNT(*) FILTER (WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL) AS forgotten,
-                COUNT(*) FILTER (WHERE missing = 0 AND last_played_at IS NOT NULL) AS recently_played,
-                COUNT(*) FILTER (WHERE missing = 0 AND is_liked = 1) AS loved
+                COUNT(*) FILTER (
+                    WHERE missing = 0
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')
+                ) AS newest_tracks,
+                COUNT(*) FILTER (
+                    WHERE missing = 0
+                      AND play_count > 0
+                      AND last_played_at IS NOT NULL
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
+                ) AS forgotten,
+                COUNT(*) FILTER (
+                    WHERE missing = 0
+                      AND last_played_at IS NOT NULL
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')
+                ) AS recently_played,
+                COUNT(*) FILTER (
+                    WHERE missing = 0
+                      AND is_liked = 1
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved')
+                ) AS loved,
+                COUNT(*) FILTER (
+                    WHERE missing = 0
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix')
+                ) AS random_mix
             FROM tracks";
         cmd.Parameters.AddWithValue("$preserveId", preserveId);
 
         using var r = cmd.ExecuteReader();
         if (r.Read())
         {
+            var library = r.GetInt32(0);
             var neverPlayed = Math.Min(20, r.GetInt32(1));
-            var forgotten = Math.Min(20, r.GetInt32(2));
-            var recent = Math.Min(20, r.GetInt32(3));
+            var newestTracks = Math.Min(20, r.GetInt32(2));
+            var forgotten = Math.Min(20, r.GetInt32(3));
+            var recent = Math.Min(20, r.GetInt32(4));
+            var loved = r.GetInt32(5);
+            var randomMix = Math.Min(20, r.GetInt32(6));
             return new SmartPlaylistCounts(
-                r.GetInt32(0),
+                library,
                 neverPlayed,
+                newestTracks,
                 forgotten,
                 recent,
-                r.GetInt32(4));
+                loved,
+                randomMix);
         }
-        return new SmartPlaylistCounts(0, 0, 0, 0, 0);
+        return new SmartPlaylistCounts(0, 0, 0, 0, 0, 0, 0);
     }
 
-    public void SyncNeverPlayedSelection(long? preserveTrackId = null)
+    public void SyncNeverPlayedSelection(long? preserveTrackId = null, long? excludeTrackId = null)
     {
         using var conn = OpenConnection();
         using var tx = conn.BeginTransaction();
-        SyncNeverPlayedSelection(conn, tx, preserveTrackId);
+        SyncNeverPlayedSelection(conn, tx, preserveTrackId, excludeTrackId);
         tx.Commit();
     }
 
-    private static void SyncNeverPlayedSelection(SqliteConnection conn, SqliteTransaction? tx = null, long? preserveTrackId = null)
+    private static void SyncNeverPlayedSelection(
+        SqliteConnection conn,
+        SqliteTransaction? tx = null,
+        long? preserveTrackId = null,
+        long? excludeTrackId = null)
     {
         const int targetCount = 20;
         var preserveId = preserveTrackId ?? -1L;
+        var excludeId = excludeTrackId ?? -1L;
 
         int existingCount;
         int validCount;
@@ -494,8 +557,12 @@ public sealed class DatabaseService
                     (SELECT COUNT(*)
                      FROM never_played_selection nps
                      JOIN tracks t ON t.id = nps.track_id
-                     WHERE t.missing = 0 AND (t.play_count = 0 OR t.id = $preserveId))";
+                     WHERE t.missing = 0
+                       AND t.id != $excludeId
+                       AND (t.play_count = 0 OR t.id = $preserveId)
+                       AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played'))";
             chk.Parameters.AddWithValue("$preserveId", preserveId);
+            chk.Parameters.AddWithValue("$excludeId", excludeId);
             using var r = chk.ExecuteReader();
             r.Read();
             existingCount = r.GetInt32(0);
@@ -513,10 +580,13 @@ public sealed class DatabaseService
             del.Transaction = tx;
             del.CommandText = @"
                 DELETE FROM never_played_selection
-                WHERE track_id NOT IN (
+                WHERE track_id = $excludeId
+                   OR track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played')
+                   OR track_id NOT IN (
                     SELECT id FROM tracks WHERE missing = 0 AND (play_count = 0 OR id = $preserveId)
                 )";
             del.Parameters.AddWithValue("$preserveId", preserveId);
+            del.Parameters.AddWithValue("$excludeId", excludeId);
             del.ExecuteNonQuery();
             existingCount = validCount;
         }
@@ -531,9 +601,12 @@ public sealed class DatabaseService
                     SELECT id
                     FROM tracks
                     WHERE missing = 0 AND play_count = 0
+                      AND id != $excludeId
                       AND id NOT IN (SELECT track_id FROM never_played_selection)
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'never_played')
                     ORDER BY RANDOM()
                     LIMIT $needed";
+                pick.Parameters.AddWithValue("$excludeId", excludeId);
                 pick.Parameters.AddWithValue("$needed", targetCount - existingCount);
                 using var r = pick.ExecuteReader();
                 while (r.Read())
@@ -591,7 +664,10 @@ public sealed class DatabaseService
                     (SELECT COUNT(*)
                      FROM forgotten_selection fs
                      JOIN tracks t ON t.id = fs.track_id
-                     WHERE t.missing = 0 AND t.play_count > 0 AND t.last_played_at IS NOT NULL)";
+                     WHERE t.missing = 0
+                       AND t.play_count > 0
+                       AND t.last_played_at IS NOT NULL
+                       AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten'))";
             using var r = chk.ExecuteReader();
             if (r.Read() && r.GetInt32(0) == targetCount && r.GetInt32(1) == targetCount)
             {
@@ -607,6 +683,7 @@ public sealed class DatabaseService
                 del.CommandText = @"
                     DELETE FROM forgotten_selection
                     WHERE track_id = $excl
+                       OR track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
                        OR track_id NOT IN (
                         SELECT id FROM tracks WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
                     )";
@@ -616,7 +693,8 @@ public sealed class DatabaseService
             {
                 del.CommandText = @"
                     DELETE FROM forgotten_selection
-                    WHERE track_id NOT IN (
+                    WHERE track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
+                       OR track_id NOT IN (
                         SELECT id FROM tracks WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
                     )";
             }
@@ -645,6 +723,7 @@ public sealed class DatabaseService
                     FROM tracks
                     WHERE missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL
                       AND id NOT IN (SELECT track_id FROM forgotten_selection)
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')
                     ORDER BY {orderExpr}
                     LIMIT $needed";
                 if (excludeTrackId.HasValue)
@@ -688,6 +767,127 @@ public sealed class DatabaseService
                 DELETE FROM forgotten_selection
                 WHERE track_id NOT IN (
                     SELECT track_id FROM forgotten_selection ORDER BY position ASC LIMIT $limit
+                )";
+            trim.Parameters.AddWithValue("$limit", targetCount);
+            trim.ExecuteNonQuery();
+        }
+    }
+
+    public void SyncRandomMixSelection(long? excludeTrackId = null)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+        SyncRandomMixSelection(conn, tx, preserveTrackId: null, excludeTrackId: excludeTrackId);
+        tx.Commit();
+    }
+
+    private static void SyncRandomMixSelection(
+        SqliteConnection conn,
+        SqliteTransaction? tx = null,
+        long? preserveTrackId = null,
+        long? excludeTrackId = null)
+    {
+        const int targetCount = 20;
+        var preserveId = preserveTrackId ?? -1L;
+        var excludeId = excludeTrackId ?? -1L;
+
+        int existingCount;
+        int validCount;
+        using (var chk = conn.CreateCommand())
+        {
+            chk.Transaction = tx;
+            chk.CommandText = @"
+                SELECT
+                    (SELECT COUNT(*) FROM random_mix_selection),
+                    (SELECT COUNT(*)
+                     FROM random_mix_selection rms
+                     JOIN tracks t ON t.id = rms.track_id
+                     WHERE t.missing = 0
+                       AND t.id != $excludeId
+                       AND (rms.pending_removal = 0 OR t.id = $preserveId)
+                       AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix'))";
+            chk.Parameters.AddWithValue("$preserveId", preserveId);
+            chk.Parameters.AddWithValue("$excludeId", excludeId);
+            using var r = chk.ExecuteReader();
+            r.Read();
+            existingCount = r.GetInt32(0);
+            validCount = r.GetInt32(1);
+        }
+
+        if (existingCount == validCount && existingCount == targetCount)
+        {
+            return;
+        }
+
+        if (existingCount > validCount)
+        {
+            using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = @"
+                DELETE FROM random_mix_selection
+                WHERE track_id = $excludeId
+                   OR (pending_removal = 1 AND track_id != $preserveId)
+                   OR track_id IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix')
+                   OR track_id NOT IN (SELECT id FROM tracks WHERE missing = 0)";
+            del.Parameters.AddWithValue("$preserveId", preserveId);
+            del.Parameters.AddWithValue("$excludeId", excludeId);
+            del.ExecuteNonQuery();
+            existingCount = validCount;
+        }
+
+        if (existingCount < targetCount)
+        {
+            var candidateIds = new List<long>(targetCount - existingCount);
+            using (var pick = conn.CreateCommand())
+            {
+                pick.Transaction = tx;
+                pick.CommandText = @"
+                    SELECT id
+                    FROM tracks
+                    WHERE missing = 0
+                      AND id != $excludeId
+                      AND id NOT IN (SELECT track_id FROM random_mix_selection)
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'random_mix')
+                    ORDER BY RANDOM()
+                    LIMIT $needed";
+                pick.Parameters.AddWithValue("$excludeId", excludeId);
+                pick.Parameters.AddWithValue("$needed", targetCount - existingCount);
+                using var r = pick.ExecuteReader();
+                while (r.Read())
+                {
+                    candidateIds.Add(r.GetInt64(0));
+                }
+            }
+
+            if (candidateIds.Count > 0)
+            {
+                int nextPos;
+                using (var maxCmd = conn.CreateCommand())
+                {
+                    maxCmd.Transaction = tx;
+                    maxCmd.CommandText = "SELECT COALESCE(MAX(position), -1) FROM random_mix_selection";
+                    nextPos = Convert.ToInt32(maxCmd.ExecuteScalar()) + 1;
+                }
+
+                foreach (var id in candidateIds)
+                {
+                    using var ins = conn.CreateCommand();
+                    ins.Transaction = tx;
+                    ins.CommandText = "INSERT OR IGNORE INTO random_mix_selection (track_id, position, pending_removal) VALUES ($id, $pos, 0)";
+                    ins.Parameters.AddWithValue("$id", id);
+                    ins.Parameters.AddWithValue("$pos", nextPos++);
+                    ins.ExecuteNonQuery();
+                }
+            }
+        }
+        else if (existingCount > targetCount)
+        {
+            using var trim = conn.CreateCommand();
+            trim.Transaction = tx;
+            trim.CommandText = @"
+                DELETE FROM random_mix_selection
+                WHERE track_id NOT IN (
+                    SELECT track_id FROM random_mix_selection ORDER BY position ASC LIMIT $limit
                 )";
             trim.Parameters.AddWithValue("$limit", targetCount);
             trim.ExecuteNonQuery();
@@ -775,7 +975,8 @@ public sealed class DatabaseService
         SmartPlaylistType smartType,
         long? playlistId,
         string? searchQuery = null,
-        long? preserveNeverPlayedId = null)
+        long? preserveNeverPlayedId = null,
+        long? preserveRandomMixId = null)
     {
         var list = new List<byte[]>(4);
         if (dest == NavDestinationKind.Library || dest == NavDestinationKind.Statistics || dest == NavDestinationKind.Settings)
@@ -826,6 +1027,26 @@ public sealed class DatabaseService
                 ORDER BY nps.position ASC
                 LIMIT 4";
         }
+        else if (smartType == SmartPlaylistType.RandomMix)
+        {
+            SyncRandomMixSelection(conn, null, preserveRandomMixId);
+            var preserveId = preserveRandomMixId ?? -1L;
+            cmd.Parameters.AddWithValue("$preserveId", preserveId);
+            var whereClause = "t.missing = 0 AND (rms.pending_removal = 0 OR t.id = $preserveId) AND t.cover_art IS NOT NULL AND length(t.cover_art) > 0";
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                whereClause += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+
+            cmd.CommandText = $@"
+                SELECT t.cover_art
+                FROM random_mix_selection rms
+                JOIN tracks t ON t.id = rms.track_id
+                WHERE {whereClause}
+                ORDER BY rms.position ASC
+                LIMIT 4";
+        }
         else if (smartType == SmartPlaylistType.ForgottenTracks)
         {
             SyncForgottenSelection(conn);
@@ -848,15 +1069,17 @@ public sealed class DatabaseService
         {
             var whereClause = smartType switch
             {
-                SmartPlaylistType.ForgottenTracks => "missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL",
-                SmartPlaylistType.RecentlyPlayed => "missing = 0 AND last_played_at IS NOT NULL",
-                SmartPlaylistType.LovedTracks => "missing = 0 AND is_liked = 1",
+                SmartPlaylistType.NewestTracks => "missing = 0 AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')",
+                SmartPlaylistType.ForgottenTracks => "missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')",
+                SmartPlaylistType.RecentlyPlayed => "missing = 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')",
+                SmartPlaylistType.LovedTracks => "missing = 0 AND is_liked = 1 AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved')",
                 _ => "missing = 0"
             };
             whereClause += " AND cover_art IS NOT NULL AND length(cover_art) > 0";
 
             var orderClause = smartType switch
             {
+                SmartPlaylistType.NewestTracks => "indexed_at DESC, id DESC",
                 SmartPlaylistType.ForgottenTracks => "last_played_at ASC, play_count ASC",
                 SmartPlaylistType.RecentlyPlayed => "last_played_at DESC",
                 SmartPlaylistType.LovedTracks => "COALESCE(last_played_at, indexed_at) DESC, title COLLATE NOCASE ASC",
@@ -944,7 +1167,8 @@ public sealed class DatabaseService
         SortColumn sortColumn = SortColumn.Default,
         bool sortAsc = true,
         int? limit = null,
-        long? preserveNeverPlayedId = null)
+        long? preserveNeverPlayedId = null,
+        long? preserveRandomMixId = null)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -983,6 +1207,40 @@ public sealed class DatabaseService
             return npList;
         }
 
+        if (playlistType == SmartPlaylistType.RandomMix)
+        {
+            SyncRandomMixSelection(conn, null, preserveRandomMixId);
+            var preserveId = preserveRandomMixId ?? -1L;
+            cmd.Parameters.AddWithValue("$preserveId", preserveId);
+
+            var rmWhere = "t.missing = 0 AND (rms.pending_removal = 0 OR t.id = $preserveId)";
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                rmWhere += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+
+            var rmOrder = ResolveOrderBy(sortColumn, sortAsc, "rms.position ASC");
+            cmd.CommandText = $@"
+                SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
+                       t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, COALESCE(length(t.cover_art), 0),
+                       t.is_liked, t.play_count, t.last_played_at, t.missing,
+                       t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
+                FROM random_mix_selection rms
+                JOIN tracks t ON t.id = rms.track_id
+                WHERE {rmWhere}
+                ORDER BY {rmOrder}
+                LIMIT 20";
+
+            var rmList = new List<TrackItem>(20);
+            using var rmr = cmd.ExecuteReader();
+            while (rmr.Read())
+            {
+                rmList.Add(ReadTrackRow(rmr, hasInlineCoverBlob: false));
+            }
+            return rmList;
+        }
+
         if (playlistType == SmartPlaylistType.ForgottenTracks)
         {
             SyncForgottenSelection(conn);
@@ -1015,6 +1273,41 @@ public sealed class DatabaseService
             return ftList;
         }
 
+        if (playlistType == SmartPlaylistType.NewestTracks)
+        {
+            var ntWhere = "1 = 1";
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                ntWhere = "(title LIKE $q OR artist LIKE $q OR album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+
+            var ntOrder = ResolveOrderBy(sortColumn, sortAsc, "indexed_at DESC, id DESC");
+            cmd.CommandText = $@"
+                SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
+                       track_number, duration_sec, format, sample_rate, bit_depth, COALESCE(length(cover_art), 0),
+                       is_liked, play_count, last_played_at, missing,
+                       mbid_recording, mbid_release, mbid_artist, COALESCE(needs_enrichment, 0)
+                FROM (
+                    SELECT *
+                    FROM tracks
+                    WHERE missing = 0
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')
+                    ORDER BY indexed_at DESC, id DESC
+                    LIMIT 20
+                )
+                WHERE {ntWhere}
+                ORDER BY {ntOrder}";
+
+            var ntList = new List<TrackItem>(20);
+            using var ntr = cmd.ExecuteReader();
+            while (ntr.Read())
+            {
+                ntList.Add(ReadTrackRow(ntr, hasInlineCoverBlob: false));
+            }
+            return ntList;
+        }
+
         if (playlistType == SmartPlaylistType.RecentlyPlayed)
         {
             var rpWhere = "1 = 1";
@@ -1033,7 +1326,9 @@ public sealed class DatabaseService
                 FROM (
                     SELECT *
                     FROM tracks
-                    WHERE missing = 0 AND last_played_at IS NOT NULL
+                    WHERE missing = 0
+                      AND last_played_at IS NOT NULL
+                      AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')
                     ORDER BY last_played_at DESC
                     LIMIT 20
                 )
@@ -1051,9 +1346,9 @@ public sealed class DatabaseService
 
         var whereClause = playlistType switch
         {
-            SmartPlaylistType.ForgottenTracks => "missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL",
-            SmartPlaylistType.RecentlyPlayed => "missing = 0 AND last_played_at IS NOT NULL",
-            SmartPlaylistType.LovedTracks => "missing = 0 AND is_liked = 1",
+            SmartPlaylistType.ForgottenTracks => "missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')",
+            SmartPlaylistType.RecentlyPlayed => "missing = 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')",
+            SmartPlaylistType.LovedTracks => "missing = 0 AND is_liked = 1 AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved')",
             _ => "missing = 0"
         };
 
@@ -1066,7 +1361,7 @@ public sealed class DatabaseService
         };
 
         var orderClause = ResolveOrderBy(sortColumn, sortAsc, defaultOrder);
-        var limitClause = playlistType == SmartPlaylistType.RecentlyPlayed
+        var limitClause = playlistType == SmartPlaylistType.RecentlyPlayed || playlistType == SmartPlaylistType.NewestTracks
             ? "LIMIT 20"
             : (playlistType == SmartPlaylistType.Library && limit.HasValue && limit.Value > 0 ? "LIMIT $limit" : "");
         if (playlistType == SmartPlaylistType.Library && limit.HasValue && limit.Value > 0)
@@ -1214,7 +1509,102 @@ public sealed class DatabaseService
         cmd.ExecuteNonQuery();
     }
 
-    public void RecordPlay(long trackId, double listenedSeconds, bool deferNeverPlayedRemoval = false)
+    public void RemoveTrackFromSmartPlaylist(SmartPlaylistType smartType, long trackId)
+    {
+        var key = smartType switch
+        {
+            SmartPlaylistType.NeverPlayed => "never_played",
+            SmartPlaylistType.NewestTracks => "newest_tracks",
+            SmartPlaylistType.RandomMix => "random_mix",
+            SmartPlaylistType.ForgottenTracks => "forgotten",
+            SmartPlaylistType.RecentlyPlayed => "recently_played",
+            SmartPlaylistType.LovedTracks => "loved",
+            _ => string.Empty
+        };
+        if (string.IsNullOrEmpty(key)) return;
+
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        if (smartType == SmartPlaylistType.NeverPlayed)
+        {
+            using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM never_played_selection WHERE track_id = $id";
+                del.Parameters.AddWithValue("$id", trackId);
+                del.ExecuteNonQuery();
+            }
+            SyncNeverPlayedSelection(conn, tx, preserveTrackId: null, excludeTrackId: trackId);
+            using var cnt = conn.CreateCommand();
+            cnt.Transaction = tx;
+            cnt.CommandText = "SELECT COUNT(*) FROM never_played_selection";
+            if (Convert.ToInt32(cnt.ExecuteScalar()) < 20)
+            {
+                InsertSmartTempExclusion(conn, tx, key, trackId, now);
+            }
+        }
+        else if (smartType == SmartPlaylistType.RandomMix)
+        {
+            using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM random_mix_selection WHERE track_id = $id";
+                del.Parameters.AddWithValue("$id", trackId);
+                del.ExecuteNonQuery();
+            }
+            SyncRandomMixSelection(conn, tx, preserveTrackId: null, excludeTrackId: trackId);
+            using var cnt = conn.CreateCommand();
+            cnt.Transaction = tx;
+            cnt.CommandText = "SELECT COUNT(*) FROM random_mix_selection";
+            if (Convert.ToInt32(cnt.ExecuteScalar()) < 20)
+            {
+                InsertSmartTempExclusion(conn, tx, key, trackId, now);
+            }
+        }
+        else if (smartType == SmartPlaylistType.ForgottenTracks)
+        {
+            SyncForgottenSelection(conn, tx, excludeTrackId: trackId);
+            using var cnt = conn.CreateCommand();
+            cnt.Transaction = tx;
+            cnt.CommandText = "SELECT COUNT(*) FROM forgotten_selection";
+            if (Convert.ToInt32(cnt.ExecuteScalar()) < 20)
+            {
+                InsertSmartTempExclusion(conn, tx, key, trackId, now);
+            }
+        }
+        else
+        {
+            InsertSmartTempExclusion(conn, tx, key, trackId, now);
+        }
+
+        tx.Commit();
+    }
+
+    private static void InsertSmartTempExclusion(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string playlistKey,
+        long trackId,
+        string excludedAt)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            INSERT OR REPLACE INTO smart_temp_exclusions (playlist_key, track_id, excluded_at)
+            VALUES ($key, $tid, $now)";
+        cmd.Parameters.AddWithValue("$key", playlistKey);
+        cmd.Parameters.AddWithValue("$tid", trackId);
+        cmd.Parameters.AddWithValue("$now", excludedAt);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool RecordPlay(
+        long trackId,
+        double listenedSeconds,
+        bool deferNeverPlayedRemoval = false,
+        bool deferRandomMixRemoval = false)
     {
         var now = DateTimeOffset.UtcNow.ToString("O");
         using var conn = OpenConnection();
@@ -1244,10 +1634,34 @@ public sealed class DatabaseService
             ins.ExecuteNonQuery();
         }
 
+        using (var clearRp = conn.CreateCommand())
+        {
+            clearRp.Transaction = tx;
+            clearRp.CommandText = "DELETE FROM smart_temp_exclusions WHERE playlist_key = 'recently_played' AND track_id = $id";
+            clearRp.Parameters.AddWithValue("$id", trackId);
+            clearRp.ExecuteNonQuery();
+        }
+
+        var wasInRandomMix = false;
+        if (deferRandomMixRemoval)
+        {
+            using var markRm = conn.CreateCommand();
+            markRm.Transaction = tx;
+            markRm.CommandText = "UPDATE random_mix_selection SET pending_removal = 1 WHERE track_id = $id";
+            markRm.Parameters.AddWithValue("$id", trackId);
+            wasInRandomMix = markRm.ExecuteNonQuery() > 0;
+        }
+
         SyncNeverPlayedSelection(conn, tx, deferNeverPlayedRemoval ? trackId : null);
         SyncForgottenSelection(conn, tx, trackId);
+        SyncRandomMixSelection(
+            conn,
+            tx,
+            preserveTrackId: wasInRandomMix ? trackId : null,
+            excludeTrackId: deferRandomMixRemoval ? null : trackId);
 
         tx.Commit();
+        return wasInRandomMix;
     }
 
     public bool ToggleLike(long trackId)
@@ -1256,6 +1670,7 @@ public sealed class DatabaseService
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             UPDATE tracks SET is_liked = CASE WHEN is_liked = 1 THEN 0 ELSE 1 END WHERE id = $id;
+            DELETE FROM smart_temp_exclusions WHERE playlist_key = 'loved' AND track_id = $id;
             SELECT is_liked FROM tracks WHERE id = $id;";
         cmd.Parameters.AddWithValue("$id", trackId);
         return Convert.ToInt32(cmd.ExecuteScalar()) == 1;
@@ -1270,6 +1685,8 @@ public sealed class DatabaseService
         cmd.CommandText = @"
             DELETE FROM never_played_selection;
             DELETE FROM forgotten_selection;
+            DELETE FROM random_mix_selection;
+            DELETE FROM smart_temp_exclusions;
             DELETE FROM playlist_tracks;
             DELETE FROM play_events;
             DELETE FROM tracks;
@@ -2353,8 +2770,16 @@ public sealed class DatabaseService
             clearFg.CommandText = "DELETE FROM forgotten_selection";
             clearFg.ExecuteNonQuery();
         }
+        if (importedTracks > 0)
+        {
+            using var clearDyn = conn.CreateCommand();
+            clearDyn.Transaction = tx;
+            clearDyn.CommandText = "DELETE FROM smart_temp_exclusions WHERE playlist_key IN ('never_played', 'random_mix', 'forgotten')";
+            clearDyn.ExecuteNonQuery();
+        }
         SyncNeverPlayedSelection(conn, tx);
         SyncForgottenSelection(conn, tx);
+        SyncRandomMixSelection(conn, tx);
 
         tx.Commit();
 

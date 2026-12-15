@@ -58,7 +58,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_SIZE}
 Depends: libc6, libx11-6, libice6, libsm6, libfontconfig1
-Maintainer: KrateDigger Maintainers <noreply@kratedigger.local>
+Maintainer: Kratedigger Maintainers <noreply@kratedigger.local>
 Description: Directory-indexed music library, smart playlists, and scrobbler
  Cross-platform local music player and library manager supporting FLAC, MP3,
  OGG, and WAV with smart playlists, listening statistics, and Last.fm /

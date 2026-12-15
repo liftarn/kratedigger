@@ -1,4 +1,4 @@
-; Inno Setup script for KrateDigger Desktop (Windows x64)
+; Inno Setup script for Kratedigger Desktop (Windows x64)
 #ifndef AppVersion
   #define AppVersion "1.0.0"
 #endif
@@ -14,11 +14,11 @@
 
 [Setup]
 AppId={{8F6C2B4D-7A1E-4D39-9E55-12C8B6C9A301}
-AppName=KrateDigger
+AppName=Kratedigger
 AppVersion={#AppVersion}
-AppPublisher=KrateDigger
-DefaultDirName={autopf}\KrateDigger
-DefaultGroupName=KrateDigger
+AppPublisher=Kratedigger
+DefaultDirName={autopf}\Kratedigger
+DefaultGroupName=Kratedigger
 AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -48,9 +48,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\KrateDigger"; Filename: "{app}\KrateDigger.exe"
-Name: "{group}\{cm:UninstallProgram,KrateDigger}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\KrateDigger"; Filename: "{app}\KrateDigger.exe"; Tasks: desktopicon
+Name: "{group}\Kratedigger"; Filename: "{app}\KrateDigger.exe"
+Name: "{group}\{cm:UninstallProgram,Kratedigger}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\Kratedigger"; Filename: "{app}\KrateDigger.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\KrateDigger.exe"; Description: "{cm:LaunchProgram,KrateDigger}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\KrateDigger.exe"; Description: "{cm:LaunchProgram,Kratedigger}"; Flags: nowait postinstall skipifsilent

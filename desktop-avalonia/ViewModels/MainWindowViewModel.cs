@@ -44,6 +44,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private double _totalLibraryMatchingDuration;
     private string _libraryMatchingFormats = string.Empty;
     private long _heldNeverPlayedTrackId;
+    private long _heldRandomMixTrackId;
     private bool _initialized;
     private bool _disposed;
     private bool _pendingBackgroundRefresh;
@@ -68,6 +69,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    private long? HeldRandomMixTrackIdOrNull
+    {
+        get
+        {
+            var id = Interlocked.Read(ref _heldRandomMixTrackId);
+            return id > 0 ? id : null;
+        }
+    }
+
     // Navigation & Sidebar
     [ObservableProperty] private NavDestinationKind _activeDestinationKind = NavDestinationKind.Library;
     [ObservableProperty] private SmartPlaylistType _activeSmartPlaylist = SmartPlaylistType.Library;
@@ -75,12 +85,24 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private int _libraryCount;
     [ObservableProperty] private int _neverPlayedCount;
+    [ObservableProperty] private int _newestTracksCount;
     [ObservableProperty] private int _forgottenCount;
     [ObservableProperty] private int _recentlyPlayedCount;
     [ObservableProperty] private int _lovedCount;
+    [ObservableProperty] private int _randomMixCount;
 
     [ObservableProperty] private bool _isCreatingPlaylist;
     [ObservableProperty] private string _newPlaylistName = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPendingDeletePlaylist))]
+    [NotifyPropertyChangedFor(nameof(DeletePlaylistPrompt))]
+    private PlaylistItem? _pendingDeletePlaylist;
+
+    public bool HasPendingDeletePlaylist => PendingDeletePlaylist is not null;
+    public string DeletePlaylistPrompt => PendingDeletePlaylist is { } pl
+        ? $"Are you sure you want to delete \"{pl.Name}\"? Your audio files and play counts will not be affected."
+        : string.Empty;
 
     // Library Search & Sort
     [ObservableProperty] private string _searchQuery = string.Empty;
@@ -163,9 +185,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     // Computed Navigation Booleans
     public bool IsLibraryNavActive => ActiveDestinationKind == NavDestinationKind.Library;
     public bool IsNeverPlayedActive => ActiveDestinationKind == NavDestinationKind.SmartPlaylist && ActiveSmartPlaylist == SmartPlaylistType.NeverPlayed;
+    public bool IsNewestTracksActive => ActiveDestinationKind == NavDestinationKind.SmartPlaylist && ActiveSmartPlaylist == SmartPlaylistType.NewestTracks;
     public bool IsForgottenActive => ActiveDestinationKind == NavDestinationKind.SmartPlaylist && ActiveSmartPlaylist == SmartPlaylistType.ForgottenTracks;
     public bool IsRecentlyPlayedActive => ActiveDestinationKind == NavDestinationKind.SmartPlaylist && ActiveSmartPlaylist == SmartPlaylistType.RecentlyPlayed;
     public bool IsLovedActive => ActiveDestinationKind == NavDestinationKind.SmartPlaylist && ActiveSmartPlaylist == SmartPlaylistType.LovedTracks;
+    public bool IsRandomMixActive => ActiveDestinationKind == NavDestinationKind.SmartPlaylist && ActiveSmartPlaylist == SmartPlaylistType.RandomMix;
     public bool IsStatsView => ActiveDestinationKind == NavDestinationKind.Statistics;
     public bool IsSettingsView => ActiveDestinationKind == NavDestinationKind.Settings;
     public bool IsTracksView => !IsStatsView && !IsSettingsView;
@@ -249,6 +273,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     // Transport Helpers
     public bool HasCurrentTrack => CurrentTrack is not null;
     public bool NoCurrentTrack => CurrentTrack is null;
+    public bool CanTogglePlayPause => CurrentTrack is not null || _playQueue.Count > 0;
     public string FormattedPosition => FormatHelpers.FormatDuration(PositionSeconds);
     public string FormattedDuration => FormatHelpers.FormatDuration(CurrentTrack is not null ? DurationSeconds : 0);
     public bool IsRepeatActive => RepeatMode != RepeatMode.Off;
@@ -301,7 +326,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var dynamicMode = _activeDynamicSmartPlaylist;
             var thresholdData = await Task.Run(() =>
             {
-                _db.RecordPlay(track.Id, listened, deferNeverPlayedRemoval: wasUnplayed);
+                var wasInRandomMix = _db.RecordPlay(
+                    track.Id,
+                    listened,
+                    deferNeverPlayedRemoval: wasUnplayed,
+                    deferRandomMixRemoval: true);
+                if (wasInRandomMix)
+                {
+                    Interlocked.Exchange(ref _heldRandomMixTrackId, track.Id);
+                }
                 var counts = _db.GetSmartCounts(HeldNeverPlayedTrackIdOrNull);
                 List<TrackItem>? forgottenRows = dynamicMode == SmartPlaylistType.ForgottenTracks
                     ? _db.GetTracks(SmartPlaylistType.ForgottenTracks)
@@ -582,9 +615,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         LibraryCount = c.Library;
         NeverPlayedCount = c.NeverPlayed;
+        NewestTracksCount = c.NewestTracks;
         ForgottenCount = c.Forgotten;
         RecentlyPlayedCount = c.RecentlyPlayed;
         LovedCount = c.Loved;
+        RandomMixCount = c.RandomMix;
     }
 
     private void RefreshCounts()
@@ -634,6 +669,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var sortAsc = SortAscending;
         var limit = dest == NavDestinationKind.Library ? _libraryLimit : (int?)null;
         var preserveId = HeldNeverPlayedTrackIdOrNull;
+        var preserveRandomMixId = HeldRandomMixTrackIdOrNull;
 
         var data = await Task.Run(() =>
         {
@@ -641,7 +677,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var playlists = _db.GetPlaylists();
             var tracks = dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
                 ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
-                : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc, limit, preserveId);
+                : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc, limit, preserveId, preserveRandomMixId);
             var summary = dest == NavDestinationKind.Library ? _db.GetLibraryQuerySummary(search) : null;
             return (counts, playlists, tracks, summary);
         });
@@ -692,6 +728,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 var isTracks = IsTracksView;
                 var limit = dest == NavDestinationKind.Library ? _libraryLimit : (int?)null;
                 var preserveId = HeldNeverPlayedTrackIdOrNull;
+                var preserveRandomMixId = HeldRandomMixTrackIdOrNull;
 
                 var data = await Task.Run(() =>
                 {
@@ -699,7 +736,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     List<TrackItem>? tracks = isTracks
                         ? (dest == NavDestinationKind.UserPlaylist && playlistId.HasValue
                             ? _db.GetPlaylistTracks(playlistId.Value, search, sortCol, sortAsc)
-                            : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc, limit, preserveId))
+                            : _db.GetTracks(dest == NavDestinationKind.SmartPlaylist ? smart : SmartPlaylistType.Library, search, sortCol, sortAsc, limit, preserveId, preserveRandomMixId))
                         : null;
                     var summary = isTracks && dest == NavDestinationKind.Library ? _db.GetLibraryQuerySummary(search) : null;
                     return (counts, tracks, summary);
@@ -741,6 +778,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var sortAsc = SortAscending;
         var limit = dest == NavDestinationKind.Library ? _libraryLimit : (int?)null;
         var preserveId = HeldNeverPlayedTrackIdOrNull;
+        var preserveRandomMixId = HeldRandomMixTrackIdOrNull;
 
         try
         {
@@ -754,7 +792,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                         sortCol,
                         sortAsc,
                         limit,
-                        preserveId);
+                        preserveId,
+                        preserveRandomMixId);
                 var summary = dest == NavDestinationKind.Library ? _db.GetLibraryQuerySummary(search) : null;
                 return (rows, summary);
             }, token);
@@ -778,6 +817,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ApplyTracks(List<TrackItem> rows, bool incremental)
     {
         bool inUserPlaylist = IsUserPlaylistView;
+        bool canRemove = inUserPlaylist || ActiveDestinationKind == NavDestinationKind.SmartPlaylist;
         var prevSelectedId = SelectedTrack?.Id;
 
         if (incremental && Tracks.Count > 0 && rows.Count > 0)
@@ -807,6 +847,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     reused.IsCurrent = CurrentTrack?.Id == reused.Id;
                     reused.IsCurrentlyPlaying = reused.IsCurrent && IsPlaying;
                     reused.IsInUserPlaylist = inUserPlaylist;
+                    reused.CanRemoveFromCurrentList = canRemove;
                     targetList.Add(reused);
                 }
                 else
@@ -815,6 +856,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     row.IsCurrent = CurrentTrack?.Id == row.Id;
                     row.IsCurrentlyPlaying = row.IsCurrent && IsPlaying;
                     row.IsInUserPlaylist = inUserPlaylist;
+                    row.CanRemoveFromCurrentList = canRemove;
                     if (row.IsCurrent && CurrentTrack is not null)
                     {
                         CurrentTrack.MbidRecording ??= row.MbidRecording;
@@ -912,6 +954,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 t.IsCurrent = CurrentTrack?.Id == t.Id;
                 t.IsCurrentlyPlaying = t.IsCurrent && IsPlaying;
                 t.IsInUserPlaylist = inUserPlaylist;
+                t.CanRemoveFromCurrentList = canRemove;
             }
             Tracks.ReplaceAll(rows);
         }
@@ -942,6 +985,12 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     HeaderDescription = "A random selection of 20 unplayed tracks — finished tracks are replaced with new ones automatically.";
                     HeaderSeedBrush = FormatHelpers.GetSeedGradientBrush("smart-never-played");
                     break;
+                case SmartPlaylistType.NewestTracks:
+                    HeaderKicker = "Smart Playlist · Live Query";
+                    HeaderTitle = "Newest Tracks";
+                    HeaderDescription = "Up to 20 of the most recently added tracks in your library ordered newest-first.";
+                    HeaderSeedBrush = FormatHelpers.GetSeedGradientBrush("smart-newest-tracks");
+                    break;
                 case SmartPlaylistType.ForgottenTracks:
                     HeaderKicker = "Smart Playlist · Live Query";
                     HeaderTitle = "Forgotten Tracks";
@@ -959,6 +1008,12 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     HeaderTitle = "Loved Tracks";
                     HeaderDescription = "Tracks marked as loved across your library and synced with scrobbler feedback.";
                     HeaderSeedBrush = FormatHelpers.GetSeedGradientBrush("smart-loved-tracks");
+                    break;
+                case SmartPlaylistType.RandomMix:
+                    HeaderKicker = "Smart Playlist · Live Query";
+                    HeaderTitle = "Random Mix";
+                    HeaderDescription = "A random selection of 20 tracks from your library — finished tracks are replaced with new ones automatically.";
+                    HeaderSeedBrush = FormatHelpers.GetSeedGradientBrush("smart-random-mix");
                     break;
             }
         }
@@ -991,10 +1046,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var playlistId = ActivePlaylist?.Id;
             var search = SearchQuery;
             var preserveId = HeldNeverPlayedTrackIdOrNull;
+            var preserveRandomMixId = HeldRandomMixTrackIdOrNull;
 
             _ = Task.Run(() =>
             {
-                var rawCovers = _db.GetPlaylistHeaderCovers(dest, smart, playlistId, search, preserveId);
+                var rawCovers = _db.GetPlaylistHeaderCovers(dest, smart, playlistId, search, preserveId, preserveRandomMixId);
                 var decoded = new List<Bitmap>(4);
                 foreach (var bytes in rawCovers)
                 {
@@ -1126,9 +1182,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         OnPropertyChanged(nameof(IsLibraryNavActive));
         OnPropertyChanged(nameof(IsNeverPlayedActive));
+        OnPropertyChanged(nameof(IsNewestTracksActive));
         OnPropertyChanged(nameof(IsForgottenActive));
         OnPropertyChanged(nameof(IsRecentlyPlayedActive));
         OnPropertyChanged(nameof(IsLovedActive));
+        OnPropertyChanged(nameof(IsRandomMixActive));
         OnPropertyChanged(nameof(IsStatsView));
         OnPropertyChanged(nameof(IsSettingsView));
         OnPropertyChanged(nameof(IsTracksView));
@@ -1257,6 +1315,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(UpNextHeaderLabel));
         OnPropertyChanged(nameof(HasUpNextTracks));
         OnPropertyChanged(nameof(NoUpNextTracks));
+        OnPropertyChanged(nameof(CanTogglePlayPause));
     }
 
     private void ShowToast(string message, bool success = false, bool error = false)
@@ -1375,6 +1434,21 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    public void RequestDeletePlaylist(PlaylistItem playlist) => PendingDeletePlaylist = playlist;
+
+    [RelayCommand]
+    public void CancelDeletePlaylist() => PendingDeletePlaylist = null;
+
+    [RelayCommand]
+    public void ConfirmDeletePlaylist()
+    {
+        var playlist = PendingDeletePlaylist;
+        PendingDeletePlaylist = null;
+        if (playlist is null) return;
+        DeletePlaylist(playlist);
+    }
+
+    [RelayCommand]
     public void DeletePlaylist(PlaylistItem playlist)
     {
         _db.DeletePlaylist(playlist.Id);
@@ -1398,12 +1472,48 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    public void AddToQueue(TrackItem track)
+    {
+        track.CoverArtLoader ??= _coverLoader;
+        if (_playQueue.Count == 0 && CurrentTrack is not null)
+        {
+            _playQueue.Add(CurrentTrack);
+        }
+        _playQueue.Add(track);
+        RefreshUpNext();
+        ShowToast($"Added \"{track.Title}\" to queue.", success: true);
+    }
+
+    [RelayCommand]
     public void RemoveTrackFromPlaylist(TrackItem track)
     {
-        if (ActivePlaylist is null) return;
-        _db.RemoveTrackFromPlaylist(ActivePlaylist.Id, track.Id);
-        RefreshPlaylists();
-        _ = RefreshTracksAsync();
+        if (ActiveDestinationKind == NavDestinationKind.UserPlaylist && ActivePlaylist is not null)
+        {
+            _db.RemoveTrackFromPlaylist(ActivePlaylist.Id, track.Id);
+            RefreshPlaylists();
+            _ = RefreshTracksAsync();
+            return;
+        }
+
+        if (ActiveDestinationKind == NavDestinationKind.SmartPlaylist)
+        {
+            var smartType = ActiveSmartPlaylist;
+            if (smartType == SmartPlaylistType.NeverPlayed &&
+                Interlocked.Read(ref _heldNeverPlayedTrackId) == track.Id)
+            {
+                Interlocked.Exchange(ref _heldNeverPlayedTrackId, 0);
+            }
+            if (smartType == SmartPlaylistType.RandomMix &&
+                Interlocked.Read(ref _heldRandomMixTrackId) == track.Id)
+            {
+                Interlocked.Exchange(ref _heldRandomMixTrackId, 0);
+            }
+
+            _db.RemoveTrackFromSmartPlaylist(smartType, track.Id);
+            RefreshCounts();
+            _ = RefreshTracksAsync(incremental: true);
+            ShowToast("Removed track from smart playlist.");
+        }
     }
 
     // Sorting Commands
@@ -1631,6 +1741,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _playQueue.Clear();
         _activeDynamicSmartPlaylist = null;
         Interlocked.Exchange(ref _heldNeverPlayedTrackId, 0);
+        Interlocked.Exchange(ref _heldRandomMixTrackId, 0);
         _libraryLimit = LibraryPageSize;
         _totalLibraryMatchingCount = 0;
         _totalLibraryMatchingDuration = 0;
@@ -1644,6 +1755,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         IndexedDirectory = string.Empty;
         LastIndexedAtRaw = string.Empty;
         ConfirmClearLibrary = false;
+        PendingDeletePlaylist = null;
         IsScanning = false;
         ScanStatusText = string.Empty;
         RefreshAllLibraryData();
@@ -1697,6 +1809,52 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async Task FinalizeHeldRandomMixTrackAsync(bool appendToDynamicQueue)
+    {
+        var heldId = Interlocked.Exchange(ref _heldRandomMixTrackId, 0);
+        if (heldId <= 0) return;
+
+        var data = await Task.Run(() =>
+        {
+            _db.SyncRandomMixSelection(excludeTrackId: heldId);
+            var counts = _db.GetSmartCounts(HeldNeverPlayedTrackIdOrNull);
+            List<TrackItem>? latestRandomMix = appendToDynamicQueue
+                ? _db.GetTracks(SmartPlaylistType.RandomMix)
+                : null;
+            return (counts, latestRandomMix);
+        });
+
+        if (_disposed) return;
+
+        ApplyCounts(data.counts);
+
+        if (data.latestRandomMix is not null)
+        {
+            var existingIds = new HashSet<long>(_playQueue.Select(t => t.Id));
+            var added = false;
+            foreach (var nextTrack in data.latestRandomMix)
+            {
+                if (!existingIds.Contains(nextTrack.Id))
+                {
+                    nextTrack.CoverArtLoader = _coverLoader;
+                    _playQueue.Add(nextTrack);
+                    existingIds.Add(nextTrack.Id);
+                    added = true;
+                }
+            }
+            if (added)
+            {
+                RefreshUpNext();
+            }
+        }
+
+        if (ActiveDestinationKind == NavDestinationKind.SmartPlaylist &&
+            ActiveSmartPlaylist == SmartPlaylistType.RandomMix)
+        {
+            await RefreshTracksAsync(incremental: true);
+        }
+    }
+
     // Playback & Transport Commands
     [RelayCommand]
     public Task PlayAllAsync() => StartListPlaybackAsync(Tracks.ToList(), shuffle: false);
@@ -1709,7 +1867,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         if (source.Count == 0) return;
         _activeDynamicSmartPlaylist = ActiveDestinationKind == NavDestinationKind.SmartPlaylist &&
                                       (ActiveSmartPlaylist == SmartPlaylistType.NeverPlayed ||
-                                       ActiveSmartPlaylist == SmartPlaylistType.ForgottenTracks)
+                                       ActiveSmartPlaylist == SmartPlaylistType.ForgottenTracks ||
+                                       ActiveSmartPlaylist == SmartPlaylistType.RandomMix)
             ? ActiveSmartPlaylist
             : null;
         IsShuffle = shuffle;
@@ -1724,7 +1883,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _activeDynamicSmartPlaylist = ActiveDestinationKind == NavDestinationKind.SmartPlaylist &&
                                       (ActiveSmartPlaylist == SmartPlaylistType.NeverPlayed ||
-                                       ActiveSmartPlaylist == SmartPlaylistType.ForgottenTracks)
+                                       ActiveSmartPlaylist == SmartPlaylistType.ForgottenTracks ||
+                                       ActiveSmartPlaylist == SmartPlaylistType.RandomMix)
             ? ActiveSmartPlaylist
             : null;
         return PlayTrackWithQueueAsync(track, Tracks.ToList());
@@ -1753,11 +1913,19 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             _playQueue = [track];
         }
 
-        var heldId = Interlocked.Read(ref _heldNeverPlayedTrackId);
-        if (heldId > 0 && heldId != track.Id)
+        var heldNeverId = Interlocked.Read(ref _heldNeverPlayedTrackId);
+        if (heldNeverId > 0 && heldNeverId != track.Id)
         {
             await FinalizeHeldNeverPlayedTrackAsync(
                 appendToDynamicQueue: _activeDynamicSmartPlaylist == SmartPlaylistType.NeverPlayed);
+            if (token.IsCancellationRequested || _disposed) return;
+        }
+
+        var heldRandomId = Interlocked.Read(ref _heldRandomMixTrackId);
+        if (heldRandomId > 0 && heldRandomId != track.Id)
+        {
+            await FinalizeHeldRandomMixTrackAsync(
+                appendToDynamicQueue: _activeDynamicSmartPlaylist == SmartPlaylistType.RandomMix);
             if (token.IsCancellationRequested || _disposed) return;
         }
 
@@ -1795,7 +1963,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void TogglePlayPause()
     {
-        if (CurrentTrack is null) return;
+        if (CurrentTrack is null)
+        {
+            if (_playQueue.Count > 0)
+            {
+                _ = PlayTrackWithQueueAsync(_playQueue[0]);
+            }
+            return;
+        }
         _player.TogglePlayPause();
         IsPlaying = _player.IsPlaying;
     }
@@ -1815,6 +1990,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         await FinalizeHeldNeverPlayedTrackAsync(
             appendToDynamicQueue: _activeDynamicSmartPlaylist == SmartPlaylistType.NeverPlayed);
+        await FinalizeHeldRandomMixTrackAsync(
+            appendToDynamicQueue: _activeDynamicSmartPlaylist == SmartPlaylistType.RandomMix);
 
         var idx = _playQueue.FindIndex(t => t.Id == CurrentTrack.Id);
         if (IsShuffle && _playQueue.Count > 1)
@@ -1897,6 +2074,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             _ = RefreshTracksAsync();
         }
+        _ = Task.Run(async () =>
+        {
+            try { await _scrobbler.SendLoveFeedbackAsync(track, liked); } catch { /* Non-fatal */ }
+        });
     }
 
     [RelayCommand]

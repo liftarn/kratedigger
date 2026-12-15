@@ -1,15 +1,17 @@
 import {
   BarChart3,
+  CalendarPlus,
   Clock,
   Heart,
   History,
   Library,
   Plus,
   Settings,
+  Shuffle,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   PlaylistRecord,
   SmartPlaylistCounts,
@@ -47,6 +49,30 @@ export function Sidebar({
 }: SidebarProps) {
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<PlaylistRecord | null>(null);
+  const [deletingPlaylist, setDeletingPlaylist] = useState(false);
+
+  useEffect(() => {
+    if (!pendingDeletePlaylist) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingPlaylist) {
+        setPendingDeletePlaylist(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deletingPlaylist, pendingDeletePlaylist]);
+
+  const handleConfirmDeletePlaylist = async () => {
+    if (!pendingDeletePlaylist || deletingPlaylist) return;
+    setDeletingPlaylist(true);
+    try {
+      await onDeletePlaylist(pendingDeletePlaylist.id);
+      setPendingDeletePlaylist(null);
+    } finally {
+      setDeletingPlaylist(false);
+    }
+  };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +105,18 @@ export function Sidebar({
       label: 'Never Played',
       count: counts.never_played,
       icon: Sparkles,
+    },
+    {
+      key: 'newest_tracks',
+      label: 'Newest Tracks',
+      count: counts.newest_tracks,
+      icon: CalendarPlus,
+    },
+    {
+      key: 'random_mix',
+      label: 'Random Mix',
+      count: counts.random_mix,
+      icon: Shuffle,
     },
     {
       key: 'forgotten',
@@ -311,7 +349,7 @@ export function Sidebar({
                         </span>
                         <button
                           type="button"
-                          onClick={() => onDeletePlaylist(pl.id)}
+                          onClick={() => setPendingDeletePlaylist(pl)}
                           className="opacity-0 group-hover:opacity-100 p-1 rounded text-slate-400 hover:text-rose-500 transition-opacity"
                           title="Delete playlist"
                           aria-label={`Delete ${pl.name}`}
@@ -327,6 +365,55 @@ export function Sidebar({
           </div>
         </div>
       </aside>
+
+      {pendingDeletePlaylist && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          onClick={() => {
+            if (!deletingPlaylist) setPendingDeletePlaylist(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-playlist-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#17192B] border border-slate-200 dark:border-white/10 shadow-2xl p-5"
+          >
+            <h2
+              id="delete-playlist-title"
+              className="font-display text-base font-semibold text-slate-900 dark:text-white"
+            >
+              Delete playlist?
+            </h2>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Are you sure you want to delete{' '}
+              <span className="font-medium text-slate-900 dark:text-white">
+                {pendingDeletePlaylist.name}
+              </span>
+              ? Your audio files and play counts will not be affected.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingPlaylist}
+                onClick={() => setPendingDeletePlaylist(null)}
+                className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] disabled:opacity-50 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingPlaylist}
+                onClick={handleConfirmDeletePlaylist}
+                className="px-3.5 py-2 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 transition-colors"
+              >
+                {deletingPlaylist ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

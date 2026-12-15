@@ -96,9 +96,9 @@ export function QueueDrawer({
             </div>
           ) : (
             <div className="space-y-1">
-              {upNext.map((track) => (
+              {upNext.map((track, idx) => (
                 <button
-                  key={track.id}
+                  key={`${track.id}-${idx}`}
                   type="button"
                   onClick={() => onSelectTrack(track)}
                   className="w-full flex items-center gap-2.5 p-2 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/[0.05] text-left transition-colors"
