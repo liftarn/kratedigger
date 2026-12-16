@@ -6,13 +6,23 @@ on:
       - main
       - master
     paths:
-      - "desktop-avalonia/**"
+      - "**/*.cs"
+      - "**/*.axaml"
+      - "KrateDigger.csproj"
+      - "app.manifest"
+      - "Assets/**"
+      - "packaging/**"
       - ".github/workflows/build-desktop.yml"
     tags:
       - "v*"
   pull_request:
     paths:
-      - "desktop-avalonia/**"
+      - "**/*.cs"
+      - "**/*.axaml"
+      - "KrateDigger.csproj"
+      - "app.manifest"
+      - "Assets/**"
+      - "packaging/**"
       - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
     inputs:
@@ -52,19 +62,19 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Restore dependencies
-        run: dotnet restore desktop-avalonia/KrateDigger.csproj
+        run: dotnet restore KrateDigger.csproj
 
       - name: Publish self-contained binary (${{ matrix.rid }})
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-        run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}
+        run: dotnet publish KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}
 
       - name: Publish framework-dependent (.NET 10) binary (${{ matrix.rid }})
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-        run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}-dotnet10
+        run: dotnet publish KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}-dotnet10
 
       - name: Package Windows archives and setup installers
         if: matrix.rid == 'win-x64'
@@ -127,12 +137,12 @@ jobs:
 
             $srcStandalone = (Resolve-Path "publish/${{ matrix.rid }}").Path
             $outStandalone = (Resolve-Path "dist-desktop").Path
-            & $iscc @signArgs "/DAppVersion=$ver" "/DSourceDir=$srcStandalone" "/DOutputDir=$outStandalone" "/DOutputBaseFilename=KrateDigger-win-x64-setup" "desktop-avalonia\packaging\windows\KrateDigger.iss"
+            & $iscc @signArgs "/DAppVersion=$ver" "/DSourceDir=$srcStandalone" "/DOutputDir=$outStandalone" "/DOutputBaseFilename=KrateDigger-win-x64-setup" "packaging\windows\KrateDigger.iss"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $srcDotnet = (Resolve-Path "publish/${{ matrix.rid }}-dotnet10").Path
             $outDotnet = (Resolve-Path "dist-desktop-dotnet10").Path
-            & $iscc @signArgs "/DAppVersion=$ver" "/DSourceDir=$srcDotnet" "/DOutputDir=$outDotnet" "/DOutputBaseFilename=KrateDigger-win-x64-dotnet10-setup" "desktop-avalonia\packaging\windows\KrateDigger.iss"
+            & $iscc @signArgs "/DAppVersion=$ver" "/DSourceDir=$srcDotnet" "/DOutputDir=$outDotnet" "/DOutputBaseFilename=KrateDigger-win-x64-dotnet10-setup" "packaging\windows\KrateDigger.iss"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
@@ -153,8 +163,8 @@ jobs:
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
-          bash desktop-avalonia/packaging/linux/build-linux-packages.sh "$VER" "publish/${{ matrix.rid }}" "dist-desktop" ""
-          bash desktop-avalonia/packaging/linux/build-linux-packages.sh "$VER" "publish/${{ matrix.rid }}-dotnet10" "dist-desktop-dotnet10" "-dotnet10"
+          bash packaging/linux/build-linux-packages.sh "$VER" "publish/${{ matrix.rid }}" "dist-desktop" ""
+          bash packaging/linux/build-linux-packages.sh "$VER" "publish/${{ matrix.rid }}-dotnet10" "dist-desktop-dotnet10" "-dotnet10"
 
       - name: Upload self-contained build artifacts
         uses: actions/upload-artifact@v7
@@ -195,19 +205,19 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Restore dependencies
-        run: dotnet restore desktop-avalonia/KrateDigger.csproj
+        run: dotnet restore KrateDigger.csproj
 
       - name: Publish self-contained binary (${{ matrix.rid }})
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-        run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}
+        run: dotnet publish KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}
 
       - name: Publish framework-dependent (.NET 10) binary (${{ matrix.rid }})
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-        run: dotnet publish desktop-avalonia/KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}-dotnet10
+        run: dotnet publish KrateDigger.csproj -c Release -r ${{ matrix.rid }} --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/${{ matrix.rid }}-dotnet10
 
       - name: Package macOS archives
         shell: bash

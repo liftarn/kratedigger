@@ -8,8 +8,8 @@ PKG_VERSION="${PKG_VERSION//-/.}"
 PUBLISH_DIR="${2:-publish/linux-x64}"
 OUT_DIR="${3:-dist-desktop}"
 SUFFIX="${4:-}"
-ICON_SVG="desktop-avalonia/Assets/kratedigger-app-icon.svg"
-DESKTOP_FILE="desktop-avalonia/packaging/linux/kratedigger.desktop"
+ICON_SVG="Assets/kratedigger-app-icon.svg"
+DESKTOP_FILE="packaging/linux/kratedigger.desktop"
 
 if [ ! -f "$PUBLISH_DIR/KrateDigger" ]; then
   echo "Missing published binary at $PUBLISH_DIR/KrateDigger" >&2

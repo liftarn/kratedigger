@@ -1,6 +1,0 @@
-{
-  "name": "Aether Audio",
-  "description": "Desktop music player for MP3, FLAC, OGG, and WAV libraries with local SQLite listening statistics, Clementine-style live smart playlists, and Last.fm, Libre.fm, and ListenBrainz scrobbling.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

@@ -8,3 +8,4 @@ dist-desktop/
 dist-desktop-dotnet10/
 *.user
 *.suo
+public/assets/aistudio/
