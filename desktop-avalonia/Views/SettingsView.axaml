@@ -557,7 +557,29 @@
                       <TextBlock Grid.Column="0" Margin="0,0,8,0" Text="{Binding ProviderLabel}" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" Margin="0,0,10,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        <Grid ColumnDefinitions="Auto,Auto,*">
+                          <Button Grid.Column="0"
+                                  Classes="link-btn"
+                                  Tag="{Binding}"
+                                  Click="OnScrobbleArtistClicked"
+                                  ToolTip.Tip="View artist">
+                            <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                          </Button>
+                          <TextBlock Grid.Column="1"
+                                     IsVisible="{Binding HasAlbum}"
+                                     Text=" · "
+                                     FontSize="11.5"
+                                     Foreground="{DynamicResource TextMutedBrush}"
+                                     VerticalAlignment="Center" />
+                          <Button Grid.Column="2"
+                                  Classes="link-btn"
+                                  IsVisible="{Binding HasAlbum}"
+                                  Tag="{Binding}"
+                                  Click="OnScrobbleAlbumClicked"
+                                  ToolTip.Tip="View album">
+                            <TextBlock Text="{Binding Album}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                          </Button>
+                        </Grid>
                       </StackPanel>
                       <TextBlock Grid.Column="2" Margin="0,0,8,0" Text="{Binding ListenedAtLabel}" FontFamily="Monospace" FontSize="11.5"
                                  Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />

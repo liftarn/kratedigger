@@ -2,6 +2,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using KrateDigger.Models;
 using KrateDigger.ViewModels;
@@ -24,11 +25,71 @@ public partial class QueueDrawerView : UserControl
         InitializeComponent();
     }
 
+    private void OnGoToTrackArtistClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackArtist(track);
+        }
+        else if (sender is Control { DataContext: TrackItem dcTrack })
+        {
+            vm.OpenTrackArtist(dcTrack);
+        }
+    }
+
+    private void OnGoToTrackAlbumClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackAlbum(track);
+        }
+        else if (sender is Control { DataContext: TrackItem dcTrack })
+        {
+            vm.OpenTrackAlbum(dcTrack);
+        }
+    }
+
+    private void OnQueueArtistClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackArtist(track);
+            e.Handled = true;
+        }
+    }
+
+    private void OnQueueAlbumClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackAlbum(track);
+            e.Handled = true;
+        }
+    }
+
+    private void OnOpenTrackDirectoryClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackDirectory(track);
+        }
+        else if (sender is Control { DataContext: TrackItem dcTrack })
+        {
+            vm.OpenTrackDirectory(dcTrack);
+        }
+    }
+
     private void OnQueueRowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
         if (sender is not Control row) return;
         if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
+        if (IsInsideButton(e.Source as Visual, row)) return;
 
         _pressedRow = row;
         _pressStartPos = e.GetPosition(QueueItemsControl);
@@ -40,6 +101,17 @@ public partial class QueueDrawerView : UserControl
 
         e.Pointer.Capture(row);
         e.Handled = true;
+    }
+
+    private static bool IsInsideButton(Visual? source, Visual? stopAt)
+    {
+        var cur = source;
+        while (cur is not null && !ReferenceEquals(cur, stopAt))
+        {
+            if (cur is Button) return true;
+            cur = cur.GetVisualParent();
+        }
+        return false;
     }
 
     private void OnQueueRowPointerMoved(object? sender, PointerEventArgs e)

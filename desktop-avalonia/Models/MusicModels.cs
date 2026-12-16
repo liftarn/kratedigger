@@ -42,10 +42,19 @@ public enum SmartPlaylistType
 public enum NavDestinationKind
 {
     Library,
+    Artist,
+    Album,
     SmartPlaylist,
     UserPlaylist,
     Statistics,
     Settings
+}
+
+public enum LibraryBrowseTab
+{
+    Tracks,
+    Artists,
+    Albums
 }
 
 public enum SortColumn
@@ -593,6 +602,166 @@ public sealed class AlbumStatItem
     public IBrush FallbackBrush => FormatHelpers.GetSeedGradientBrush($"{Artist}-{Album}");
 }
 
+public sealed partial class ArtistBrowseItem : ObservableObject
+{
+    private Bitmap? _coverBitmap;
+    private bool _coverDecoded;
+    private int _coverLoadState;
+    private IBrush? _seedBrush;
+
+    public string Artist { get; set; } = string.Empty;
+    public int TrackCount { get; set; }
+    public int AlbumCount { get; set; }
+    public int PlayCount { get; set; }
+    public double TotalDurationSeconds { get; set; }
+    public long SampleTrackId { get; set; }
+    public int CoverArtByteLength { get; set; }
+    public Func<long, byte[]?>? CoverArtLoader { get; set; }
+
+    public string MetaLabel =>
+        $"{AlbumCount} {(AlbumCount == 1 ? "album" : "albums")} · {TrackCount} {(TrackCount == 1 ? "track" : "tracks")}";
+    public string PlayCountLabel => $"{PlayCount} {(PlayCount == 1 ? "play" : "plays")}";
+    public IBrush FallbackBrush => _seedBrush ??= FormatHelpers.GetSeedGradientBrush($"artist-{Artist}");
+
+    public Bitmap? CoverBitmap
+    {
+        get
+        {
+            if (_coverDecoded) return _coverBitmap;
+            if (SampleTrackId <= 0 || CoverArtByteLength <= 0)
+            {
+                _coverDecoded = true;
+                _coverLoadState = 2;
+                return null;
+            }
+            if (CoverBitmapCache.TryGet(SampleTrackId, out var cached))
+            {
+                _coverDecoded = true;
+                _coverLoadState = 2;
+                _coverBitmap = cached;
+                return _coverBitmap;
+            }
+            if (CoverArtLoader is not null && Interlocked.CompareExchange(ref _coverLoadState, 1, 0) == 0)
+            {
+                var trackId = SampleTrackId;
+                var loader = CoverArtLoader;
+                _ = Task.Run(async () =>
+                {
+                    Bitmap? loaded = null;
+                    await CoverBitmapCache.LoadGate.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        var bytes = loader(trackId);
+                        loaded = CoverBitmapCache.GetOrDecode(trackId, bytes, 180);
+                    }
+                    catch
+                    {
+                        loaded = null;
+                    }
+                    finally
+                    {
+                        CoverBitmapCache.LoadGate.Release();
+                    }
+
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _coverBitmap = loaded;
+                        _coverDecoded = true;
+                        _coverLoadState = 2;
+                        OnPropertyChanged(nameof(CoverBitmap));
+                        OnPropertyChanged(nameof(HasCoverBitmap));
+                        OnPropertyChanged(nameof(NoCoverBitmap));
+                    });
+                });
+            }
+            return _coverBitmap;
+        }
+    }
+
+    public bool HasCoverBitmap => CoverBitmap is not null;
+    public bool NoCoverBitmap => CoverBitmap is null;
+}
+
+public sealed partial class AlbumBrowseItem : ObservableObject
+{
+    private Bitmap? _coverBitmap;
+    private bool _coverDecoded;
+    private int _coverLoadState;
+    private IBrush? _seedBrush;
+
+    public string Album { get; set; } = string.Empty;
+    public string Artist { get; set; } = string.Empty;
+    public int TrackCount { get; set; }
+    public int PlayCount { get; set; }
+    public double TotalDurationSeconds { get; set; }
+    public long SampleTrackId { get; set; }
+    public int CoverArtByteLength { get; set; }
+    public Func<long, byte[]?>? CoverArtLoader { get; set; }
+
+    public string MetaLabel =>
+        $"{TrackCount} {(TrackCount == 1 ? "track" : "tracks")} · {FormatHelpers.FormatTotalDuration(TotalDurationSeconds)}";
+    public string PlayCountLabel => $"{PlayCount} {(PlayCount == 1 ? "play" : "plays")}";
+    public IBrush FallbackBrush => _seedBrush ??= FormatHelpers.GetSeedGradientBrush($"{Artist}-{Album}");
+
+    public Bitmap? CoverBitmap
+    {
+        get
+        {
+            if (_coverDecoded) return _coverBitmap;
+            if (SampleTrackId <= 0 || CoverArtByteLength <= 0)
+            {
+                _coverDecoded = true;
+                _coverLoadState = 2;
+                return null;
+            }
+            if (CoverBitmapCache.TryGet(SampleTrackId, out var cached))
+            {
+                _coverDecoded = true;
+                _coverLoadState = 2;
+                _coverBitmap = cached;
+                return _coverBitmap;
+            }
+            if (CoverArtLoader is not null && Interlocked.CompareExchange(ref _coverLoadState, 1, 0) == 0)
+            {
+                var trackId = SampleTrackId;
+                var loader = CoverArtLoader;
+                _ = Task.Run(async () =>
+                {
+                    Bitmap? loaded = null;
+                    await CoverBitmapCache.LoadGate.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        var bytes = loader(trackId);
+                        loaded = CoverBitmapCache.GetOrDecode(trackId, bytes, 180);
+                    }
+                    catch
+                    {
+                        loaded = null;
+                    }
+                    finally
+                    {
+                        CoverBitmapCache.LoadGate.Release();
+                    }
+
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _coverBitmap = loaded;
+                        _coverDecoded = true;
+                        _coverLoadState = 2;
+                        OnPropertyChanged(nameof(CoverBitmap));
+                        OnPropertyChanged(nameof(HasCoverBitmap));
+                        OnPropertyChanged(nameof(NoCoverBitmap));
+                    });
+                });
+            }
+            return _coverBitmap;
+        }
+    }
+
+    public bool HasCoverBitmap => CoverBitmap is not null;
+    public bool NoCoverBitmap => CoverBitmap is null;
+}
+
 public sealed class PlayEventItem
 {
     public long Id { get; set; }
@@ -729,6 +898,7 @@ public sealed class ScrobbleQueueEntry
     public bool IsSent => Status == "sent";
     public bool IsFailed => Status == "failed";
     public bool IsPending => Status != "sent" && Status != "failed";
+    public bool HasAlbum => !string.IsNullOrWhiteSpace(Album);
 
     public string ProviderLabel => Provider switch
     {

@@ -73,10 +73,22 @@ public partial class LibraryView : UserControl
     private async void OnTrackDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
+        if (IsInsideButton(e.Source as Visual, sender as Visual)) return;
         if (sender is ListBox lb && lb.SelectedItem is TrackItem track)
         {
             await vm.PlayTrackAsync(track);
         }
+    }
+
+    private static bool IsInsideButton(Visual? source, Visual? stopAt)
+    {
+        var cur = source;
+        while (cur is not null && !ReferenceEquals(cur, stopAt))
+        {
+            if (cur is Button) return true;
+            cur = cur.GetVisualParent();
+        }
+        return false;
     }
 
     private async void OnTrackPlayClicked(object? sender, RoutedEventArgs e)
@@ -85,6 +97,89 @@ public partial class LibraryView : UserControl
         if (sender is Control { Tag: TrackItem track })
         {
             await vm.PlayTrackAsync(track);
+        }
+    }
+
+    private void OnTrackArtistClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackArtist(track);
+            e.Handled = true;
+        }
+    }
+
+    private void OnTrackAlbumClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackAlbum(track);
+            e.Handled = true;
+        }
+    }
+
+    private void OnGoToTrackArtistClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackArtist(track);
+        }
+        else if (sender is Control { DataContext: TrackItem dcTrack })
+        {
+            vm.OpenTrackArtist(dcTrack);
+        }
+    }
+
+    private void OnGoToTrackAlbumClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackAlbum(track);
+        }
+        else if (sender is Control { DataContext: TrackItem dcTrack })
+        {
+            vm.OpenTrackAlbum(dcTrack);
+        }
+    }
+
+    private void OnArtistBrowseCardClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: ArtistBrowseItem artist })
+        {
+            vm.OpenArtist(artist.Artist);
+        }
+    }
+
+    private void OnAlbumBrowseCardClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: AlbumBrowseItem album })
+        {
+            vm.OpenAlbumItem(album);
+        }
+    }
+
+    private void OnAlbumCardArtistClicked(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: AlbumBrowseItem album })
+        {
+            vm.OpenArtist(album.Artist);
+        }
+    }
+
+    private void OnArtistAlbumCardClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: AlbumBrowseItem album })
+        {
+            vm.OpenAlbumItem(album);
         }
     }
 
@@ -139,11 +234,25 @@ public partial class LibraryView : UserControl
         }
     }
 
+    private void OnOpenTrackDirectoryClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackDirectory(track);
+        }
+        else if (sender is Control { DataContext: TrackItem dcTrack })
+        {
+            vm.OpenTrackDirectory(dcTrack);
+        }
+    }
+
     private void OnTrackRowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
         if (sender is not Control row) return;
         if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
+        if (IsInsideButton(e.Source as Visual, row)) return;
         var canReorder = vm.IsUserPlaylistView || vm.ActiveDestinationKind == NavDestinationKind.SmartPlaylist;
         if (!canReorder || !string.IsNullOrWhiteSpace(vm.SearchQuery) || vm.Tracks.Count < 2) return;
 

@@ -64,6 +64,14 @@
 
             <!-- Hero Typography & Actions -->
             <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
+              <Button Classes="btn-secondary"
+                      IsVisible="{Binding IsArtistOrAlbumView}"
+                      Content="{Binding BackButtonLabel}"
+                      Command="{Binding GoBackCommand}"
+                      HorizontalAlignment="Left"
+                      Padding="11,5"
+                      FontSize="12"
+                      Margin="0,0,0,10" />
               <TextBlock Text="{Binding HeaderKicker}"
                          FontSize="12"
                          FontWeight="SemiBold"
@@ -74,6 +82,24 @@
                          FontWeight="Bold"
                          TextWrapping="Wrap"
                          Foreground="{DynamicResource TextPrimaryBrush}" />
+              <StackPanel Orientation="Horizontal"
+                          Spacing="5"
+                          IsVisible="{Binding ShowAlbumArtistLink}"
+                          Margin="0,4,0,0">
+                <TextBlock Text="by"
+                           FontSize="14"
+                           Foreground="{DynamicResource TextMutedBrush}"
+                           VerticalAlignment="Center" />
+                <Button Classes="link-btn"
+                        Command="{Binding OpenArtistCommand}"
+                        CommandParameter="{Binding ActiveAlbumArtistName}"
+                        ToolTip.Tip="View artist">
+                  <TextBlock Text="{Binding ActiveAlbumArtistName}"
+                             FontSize="14.5"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextSecondaryBrush}" />
+                </Button>
+              </StackPanel>
               <TextBlock Text="{Binding HeaderDescription}"
                          IsVisible="{Binding HasHeaderDescription}"
                          FontSize="13.5"
@@ -83,7 +109,7 @@
                          HorizontalAlignment="Left"
                          Margin="0,8,0,0" />
 
-              <!-- Unboxed Metadata Strip (Library View Only) -->
+              <!-- Unboxed Metadata Strip (Library / Artist / Album Views) -->
               <TextBlock Text="{Binding LibraryMetadataSummary}"
                          IsVisible="{Binding ShowLibraryMetadata}"
                          FontSize="12"
@@ -92,7 +118,10 @@
                          Margin="0,10,0,0" />
 
               <!-- Primary Action Pills -->
-              <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,18,0,0">
+              <StackPanel Orientation="Horizontal"
+                          Spacing="10"
+                          IsVisible="{Binding ShowPlayShuffleButtons}"
+                          Margin="0,18,0,0">
                 <Button Classes="pill-primary"
                         Command="{Binding PlayAllCommand}"
                         IsEnabled="{Binding HasTracks}">
@@ -134,12 +163,12 @@
         </StackPanel>
       </Border>
 
-    <!-- Search Toolbar -->
+    <!-- Search & Browse Tabs Toolbar -->
     <Border Grid.Row="1"
             BorderThickness="0,1"
             BorderBrush="{DynamicResource HairlineBrush}"
             Padding="32,12">
-        <Grid ColumnDefinitions="340,*">
+        <Grid ColumnDefinitions="340,*,Auto">
           <Border Grid.Column="0"
                   Background="{DynamicResource InputBgBrush}"
                   BorderBrush="{DynamicResource InputBorderBrush}"
@@ -154,19 +183,43 @@
                         Data="M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z" />
               <TextBox Grid.Column="1"
                        Text="{Binding SearchQuery}"
-                       Watermark="Filter by title, artist, or album..."
+                       Watermark="{Binding SearchWatermark}"
                        BorderThickness="0"
                        Background="Transparent"
                        Padding="0,7"
                        FontSize="13" />
             </Grid>
           </Border>
+
+          <Border Grid.Column="2"
+                  IsVisible="{Binding ShowLibraryTabBar}"
+                  VerticalAlignment="Center"
+                  Background="{DynamicResource TabBarBgBrush}"
+                  BorderBrush="{DynamicResource HairlineBrush}"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="4">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <Button Classes="tab-pill" Classes.active="{Binding IsLibraryTracksTab}"
+                      Content="Tracks"
+                      Command="{Binding SelectLibraryTabCommand}"
+                      CommandParameter="{x:Static models:LibraryBrowseTab.Tracks}" />
+              <Button Classes="tab-pill" Classes.active="{Binding IsLibraryArtistsTab}"
+                      Content="Artists"
+                      Command="{Binding SelectLibraryTabCommand}"
+                      CommandParameter="{x:Static models:LibraryBrowseTab.Artists}" />
+              <Button Classes="tab-pill" Classes.active="{Binding IsLibraryAlbumsTab}"
+                      Content="Albums"
+                      Command="{Binding SelectLibraryTabCommand}"
+                      CommandParameter="{x:Static models:LibraryBrowseTab.Albums}" />
+            </StackPanel>
+          </Border>
         </Grid>
       </Border>
 
     <!-- Empty States -->
     <ScrollViewer Grid.Row="2"
-                  IsVisible="{Binding !HasTracks}"
+                  IsVisible="{Binding ShowEmptyState}"
                   VerticalScrollBarVisibility="Auto">
       <StackPanel>
         <!-- Empty State: No Directory Indexed -->
@@ -228,7 +281,7 @@
               BorderBrush="{DynamicResource HairlineBrush}"
               BorderThickness="1">
         <StackPanel Spacing="10" HorizontalAlignment="Center">
-          <TextBlock Text="No matching tracks in this view"
+          <TextBlock Text="{Binding EmptyStateTitle}"
                      FontSize="17"
                      FontWeight="SemiBold"
                      HorizontalAlignment="Center" />
@@ -242,13 +295,178 @@
       </StackPanel>
     </ScrollViewer>
 
-    <!-- Track Table -->
+    <!-- Artists Browse Grid -->
+    <ScrollViewer Grid.Row="2"
+                  IsVisible="{Binding ShowArtistsPanel}"
+                  VerticalScrollBarVisibility="Auto"
+                  Margin="28,16,28,24">
+      <ItemsControl ItemsSource="{Binding LibraryArtists}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <WrapPanel Orientation="Horizontal" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="models:ArtistBrowseItem">
+            <Button Classes="card-btn"
+                    Width="196"
+                    Margin="0,0,14,14"
+                    Tag="{Binding}"
+                    Click="OnArtistBrowseCardClicked">
+              <StackPanel Spacing="9">
+                <Border Height="170"
+                        CornerRadius="10"
+                        ClipToBounds="True"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource SubtleBorderBrush}">
+                  <Panel>
+                    <Border IsVisible="{Binding NoCoverBitmap}" Background="{Binding FallbackBrush}">
+                      <PathIcon Width="40" Height="40" Foreground="#DBFFFFFF"
+                                Data="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
+                    </Border>
+                    <Image IsVisible="{Binding HasCoverBitmap}"
+                           Source="{Binding CoverBitmap}"
+                           Stretch="UniformToFill" />
+                  </Panel>
+                </Border>
+                <StackPanel Spacing="2">
+                  <TextBlock Text="{Binding Artist}"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding MetaLabel}"
+                             FontSize="11.5"
+                             Foreground="{DynamicResource TextMutedBrush}"
+                             TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </StackPanel>
+            </Button>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+
+    <!-- Albums Browse Grid -->
+    <ScrollViewer Grid.Row="2"
+                  IsVisible="{Binding ShowAlbumsPanel}"
+                  VerticalScrollBarVisibility="Auto"
+                  Margin="28,16,28,24">
+      <ItemsControl ItemsSource="{Binding LibraryAlbums}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <WrapPanel Orientation="Horizontal" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="models:AlbumBrowseItem">
+            <Button Classes="card-btn"
+                    Width="196"
+                    Margin="0,0,14,14"
+                    Tag="{Binding}"
+                    Click="OnAlbumBrowseCardClicked">
+              <StackPanel Spacing="9">
+                <Border Height="170"
+                        CornerRadius="10"
+                        ClipToBounds="True"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource SubtleBorderBrush}">
+                  <Panel>
+                    <Border IsVisible="{Binding NoCoverBitmap}" Background="{Binding FallbackBrush}">
+                      <PathIcon Width="40" Height="40" Foreground="#DBFFFFFF"
+                                Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                    </Border>
+                    <Image IsVisible="{Binding HasCoverBitmap}"
+                           Source="{Binding CoverBitmap}"
+                           Stretch="UniformToFill" />
+                  </Panel>
+                </Border>
+                <StackPanel Spacing="2">
+                  <TextBlock Text="{Binding Album}"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             TextTrimming="CharacterEllipsis" />
+                  <Button Classes="link-btn"
+                          HorizontalAlignment="Left"
+                          Tag="{Binding}"
+                          Click="OnAlbumCardArtistClicked"
+                          ToolTip.Tip="View artist">
+                    <TextBlock Text="{Binding Artist}"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                  </Button>
+                  <TextBlock Text="{Binding MetaLabel}"
+                             FontSize="11.5"
+                             Foreground="{DynamicResource TextMutedBrush}"
+                             TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </StackPanel>
+            </Button>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+
+    <!-- Track Table (+ Optional Artist Albums Strip) -->
     <Grid Grid.Row="2"
-          RowDefinitions="Auto,*,Auto"
-          IsVisible="{Binding HasTracks}"
+          RowDefinitions="Auto,Auto,*,Auto"
+          IsVisible="{Binding ShowTracksPanel}"
           Margin="28,4,28,16">
+      <!-- Artist's Albums Strip -->
+      <StackPanel Grid.Row="0" IsVisible="{Binding HasArtistAlbums}" Spacing="8" Margin="0,12,0,6">
+        <TextBlock Text="ALBUMS"
+                   FontSize="11"
+                   FontWeight="SemiBold"
+                   Foreground="{DynamicResource TextMutedBrush}"
+                   Margin="10,0,0,0" />
+        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+          <ItemsControl ItemsSource="{Binding ArtistAlbums}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="10" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="models:AlbumBrowseItem">
+                <Button Classes="card-btn"
+                        Width="148"
+                        Padding="9"
+                        Tag="{Binding}"
+                        Click="OnArtistAlbumCardClicked">
+                  <StackPanel Spacing="6">
+                    <Border Height="128"
+                            CornerRadius="8"
+                            ClipToBounds="True"
+                            BorderThickness="1"
+                            BorderBrush="{DynamicResource SubtleBorderBrush}">
+                      <Panel>
+                        <Border IsVisible="{Binding NoCoverBitmap}" Background="{Binding FallbackBrush}">
+                          <PathIcon Width="26" Height="26" Foreground="#DBFFFFFF"
+                                    Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                        </Border>
+                        <Image IsVisible="{Binding HasCoverBitmap}"
+                               Source="{Binding CoverBitmap}"
+                               Stretch="UniformToFill" />
+                      </Panel>
+                    </Border>
+                    <TextBlock Text="{Binding Album}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding MetaLabel}"
+                               FontSize="11"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </StackPanel>
+
       <!-- Column Headers -->
-      <Border Grid.Row="0"
+      <Border Grid.Row="1"
               BorderThickness="0,0,0,1"
               BorderBrush="{DynamicResource HairlineBrush}"
               Padding="10,12,10,10">
@@ -285,7 +503,7 @@
 
       <!-- Track Rows -->
       <ListBox x:Name="TracksListBox"
-               Grid.Row="1"
+               Grid.Row="2"
                Classes="krate-list"
                ItemsSource="{Binding Tracks}"
                SelectedItem="{Binding SelectedTrack}"
@@ -301,6 +519,35 @@
                       BorderBrush="{DynamicResource HairlineBrush}"
                       Padding="10,9"
                       PointerPressed="OnTrackRowPointerPressed">
+                <Border.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="Go to Artist"
+                              Tag="{Binding}"
+                              Click="OnGoToTrackArtistClicked">
+                      <MenuItem.Icon>
+                        <PathIcon Width="14" Height="14"
+                                  Data="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
+                      </MenuItem.Icon>
+                    </MenuItem>
+                    <MenuItem Header="Go to Album"
+                              Tag="{Binding}"
+                              Click="OnGoToTrackAlbumClicked">
+                      <MenuItem.Icon>
+                        <PathIcon Width="14" Height="14"
+                                  Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                      </MenuItem.Icon>
+                    </MenuItem>
+                    <Separator />
+                    <MenuItem Header="Open Containing Folder"
+                              Tag="{Binding}"
+                              Click="OnOpenTrackDirectoryClicked">
+                      <MenuItem.Icon>
+                        <PathIcon Width="14" Height="14"
+                                  Data="M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z" />
+                      </MenuItem.Icon>
+                    </MenuItem>
+                  </ContextMenu>
+                </Border.ContextMenu>
                 <Grid ColumnDefinitions="42,*,180,180,62,64,104,36,64,96">
                   <!-- Index / Play Button / Active Indicator -->
                   <Button Grid.Column="0"
@@ -354,22 +601,32 @@
                   </Grid>
 
                   <!-- Artist -->
-                  <TextBlock Grid.Column="2"
-                             Margin="0,0,10,0"
-                             Text="{Binding Artist}"
-                             FontSize="13"
-                             Foreground="{DynamicResource TextSecondaryBrush}"
-                             TextTrimming="CharacterEllipsis"
-                             VerticalAlignment="Center" />
+                  <Button Grid.Column="2"
+                          Classes="link-btn"
+                          Margin="0,0,10,0"
+                          HorizontalAlignment="Stretch"
+                          Tag="{Binding}"
+                          Click="OnTrackArtistClicked"
+                          ToolTip.Tip="View artist">
+                    <TextBlock Text="{Binding Artist}"
+                               FontSize="13"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                  </Button>
 
                   <!-- Album -->
-                  <TextBlock Grid.Column="3"
-                             Margin="0,0,10,0"
-                             Text="{Binding Album}"
-                             FontSize="13"
-                             Foreground="{DynamicResource TextMutedBrush}"
-                             TextTrimming="CharacterEllipsis"
-                             VerticalAlignment="Center" />
+                  <Button Grid.Column="3"
+                          Classes="link-btn"
+                          Margin="0,0,10,0"
+                          HorizontalAlignment="Stretch"
+                          Tag="{Binding}"
+                          Click="OnTrackAlbumClicked"
+                          ToolTip.Tip="View album">
+                    <TextBlock Text="{Binding Album}"
+                               FontSize="13"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                  </Button>
 
                   <!-- Format -->
                   <TextBlock Grid.Column="4"
@@ -473,8 +730,8 @@
         </ListBox>
 
       <!-- Library Pagination Footer -->
-      <Border Grid.Row="2"
-              IsVisible="{Binding ShowLibraryMetadata}"
+      <Border Grid.Row="3"
+              IsVisible="{Binding ShowLibraryFooter}"
               Padding="10,10,10,2">
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0"

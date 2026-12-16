@@ -150,6 +150,24 @@ public partial class SettingsView : UserControl
         }
     }
 
+    private void OnScrobbleArtistClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: ScrobbleQueueEntry entry })
+        {
+            vm.OpenArtist(entry.Artist);
+        }
+    }
+
+    private void OnScrobbleAlbumClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: ScrobbleQueueEntry entry })
+        {
+            vm.OpenAlbum(entry.Album, entry.Artist);
+        }
+    }
+
     private async void OnTestProviderClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;

@@ -111,7 +111,14 @@
             <ItemsControl IsVisible="{Binding HasTopArtists}" ItemsSource="{Binding TopArtists}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="models:ArtistStatItem">
-                  <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,11">
+                  <Button Classes="nav-btn"
+                          CornerRadius="0"
+                          BorderThickness="0,0,0,1"
+                          BorderBrush="{DynamicResource HairlineBrush}"
+                          Padding="20,11"
+                          Tag="{Binding}"
+                          Click="OnArtistStatClicked"
+                          ToolTip.Tip="View artist">
                     <Grid ColumnDefinitions="24,*,Auto">
                       <TextBlock Grid.Column="0" Text="{Binding Rank}" FontFamily="Monospace" FontSize="12"
                                  Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
@@ -122,7 +129,7 @@
                       <TextBlock Grid.Column="2" Text="{Binding PlayCountLabel}" FontFamily="Monospace" FontSize="12"
                                  FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" VerticalAlignment="Center" />
                     </Grid>
-                  </Border>
+                  </Button>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -151,7 +158,14 @@
             <ItemsControl IsVisible="{Binding HasTopAlbums}" ItemsSource="{Binding TopAlbums}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="models:AlbumStatItem">
-                  <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,11">
+                  <Button Classes="nav-btn"
+                          CornerRadius="0"
+                          BorderThickness="0,0,0,1"
+                          BorderBrush="{DynamicResource HairlineBrush}"
+                          Padding="20,11"
+                          Tag="{Binding}"
+                          Click="OnAlbumStatClicked"
+                          ToolTip.Tip="View album">
                     <Grid ColumnDefinitions="24,36,*,Auto">
                       <TextBlock Grid.Column="0" Text="{Binding Rank}" FontFamily="Monospace" FontSize="12"
                                  Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
@@ -167,12 +181,18 @@
                       </Border>
                       <StackPanel Grid.Column="2" Margin="10,0,10,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Album}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        <Button Classes="link-btn"
+                                HorizontalAlignment="Left"
+                                Tag="{Binding}"
+                                Click="OnAlbumStatArtistClicked"
+                                ToolTip.Tip="View artist">
+                          <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        </Button>
                       </StackPanel>
                       <TextBlock Grid.Column="3" Text="{Binding PlayCountLabel}" FontFamily="Monospace" FontSize="12"
                                  FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" VerticalAlignment="Center" />
                     </Grid>
-                  </Border>
+                  </Button>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -208,6 +228,35 @@
                           Padding="20,11"
                           Tag="{Binding}"
                           Click="OnTopTrackClicked">
+                    <Button.ContextMenu>
+                      <ContextMenu>
+                        <MenuItem Header="Go to Artist"
+                                  Tag="{Binding}"
+                                  Click="OnGoToTrackArtistClicked">
+                          <MenuItem.Icon>
+                            <PathIcon Width="14" Height="14"
+                                      Data="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
+                          </MenuItem.Icon>
+                        </MenuItem>
+                        <MenuItem Header="Go to Album"
+                                  Tag="{Binding}"
+                                  Click="OnGoToTrackAlbumClicked">
+                          <MenuItem.Icon>
+                            <PathIcon Width="14" Height="14"
+                                      Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                          </MenuItem.Icon>
+                        </MenuItem>
+                        <Separator />
+                        <MenuItem Header="Open Containing Folder"
+                                  Tag="{Binding}"
+                                  Click="OnOpenTrackDirectoryClicked">
+                          <MenuItem.Icon>
+                            <PathIcon Width="14" Height="14"
+                                      Data="M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z" />
+                          </MenuItem.Icon>
+                        </MenuItem>
+                      </ContextMenu>
+                    </Button.ContextMenu>
                     <Grid ColumnDefinitions="24,36,*,Auto">
                       <TextBlock Grid.Column="0" Text="{Binding IndexNumber}" FontFamily="Monospace" FontSize="12"
                                  Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
@@ -223,7 +272,24 @@
                       </Border>
                       <StackPanel Grid.Column="2" Margin="10,0,10,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        <Grid ColumnDefinitions="Auto,Auto,*">
+                          <Button Grid.Column="0"
+                                  Classes="link-btn"
+                                  MaxWidth="120"
+                                  Tag="{Binding}"
+                                  Click="OnTopTrackArtistClicked"
+                                  ToolTip.Tip="View artist">
+                            <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                          </Button>
+                          <TextBlock Grid.Column="1" Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                          <Button Grid.Column="2"
+                                  Classes="link-btn"
+                                  Tag="{Binding}"
+                                  Click="OnTopTrackAlbumClicked"
+                                  ToolTip.Tip="View album">
+                            <TextBlock Text="{Binding Album}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                          </Button>
+                        </Grid>
                       </StackPanel>
                       <StackPanel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right">
                         <TextBlock Text="{Binding PlayCount, StringFormat='{}{0} plays'}" FontFamily="Monospace" FontSize="12"
@@ -262,7 +328,23 @@
                   <Grid ColumnDefinitions="*,Auto">
                     <StackPanel Grid.Column="0" Margin="0,0,12,0">
                       <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                      <Grid ColumnDefinitions="Auto,Auto,*">
+                        <Button Grid.Column="0"
+                                Classes="link-btn"
+                                Tag="{Binding}"
+                                Click="OnPlayEventArtistClicked"
+                                ToolTip.Tip="View artist">
+                          <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        </Button>
+                        <TextBlock Grid.Column="1" Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <Button Grid.Column="2"
+                                Classes="link-btn"
+                                Tag="{Binding}"
+                                Click="OnPlayEventAlbumClicked"
+                                ToolTip.Tip="View album">
+                          <TextBlock Text="{Binding Album}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        </Button>
+                      </Grid>
                     </StackPanel>
                     <TextBlock Grid.Column="1" Text="{Binding FormattedPlayedAt}" FontFamily="Monospace" FontSize="11.5"
                                Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />

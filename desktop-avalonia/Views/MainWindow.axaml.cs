@@ -35,6 +35,15 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnOpenTrackDirectoryClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (sender is Control { Tag: TrackItem track })
+        {
+            vm.OpenTrackDirectory(track);
+        }
+    }
+
     private void OnPlaylistRowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;

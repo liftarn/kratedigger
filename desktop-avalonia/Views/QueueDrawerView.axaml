@@ -41,6 +41,34 @@
                     BorderThickness="1"
                     CornerRadius="12"
                     Padding="12">
+              <Border.ContextMenu>
+                <ContextMenu>
+                  <MenuItem Header="Go to Artist"
+                            Command="{Binding OpenArtistCommand}"
+                            CommandParameter="{Binding CurrentTrack.Artist}">
+                    <MenuItem.Icon>
+                      <PathIcon Width="14" Height="14"
+                                Data="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem Header="Go to Album"
+                            Command="{Binding OpenCurrentTrackAlbumCommand}">
+                    <MenuItem.Icon>
+                      <PathIcon Width="14" Height="14"
+                                Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <Separator />
+                  <MenuItem Header="Open Containing Folder"
+                            Tag="{Binding CurrentTrack}"
+                            Click="OnOpenTrackDirectoryClicked">
+                    <MenuItem.Icon>
+                      <PathIcon Width="14" Height="14"
+                                Data="M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                </ContextMenu>
+              </Border.ContextMenu>
               <StackPanel Spacing="10">
                 <Grid ColumnDefinitions="44,*">
                   <Border Grid.Column="0" Width="44" Height="44" CornerRadius="8" ClipToBounds="True"
@@ -61,10 +89,29 @@
                                FontSize="13.5"
                                FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding CurrentTrack.Artist}"
-                               FontSize="12"
-                               Foreground="{DynamicResource TextMutedBrush}"
-                               TextTrimming="CharacterEllipsis" />
+                    <Grid ColumnDefinitions="Auto,Auto,*">
+                      <Button Grid.Column="0"
+                              Classes="link-btn"
+                              MaxWidth="115"
+                              Command="{Binding OpenArtistCommand}"
+                              CommandParameter="{Binding CurrentTrack.Artist}"
+                              ToolTip.Tip="View artist">
+                        <TextBlock Text="{Binding CurrentTrack.Artist}"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Button>
+                      <TextBlock Grid.Column="1" Text=" · " FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                      <Button Grid.Column="2"
+                              Classes="link-btn"
+                              Command="{Binding OpenCurrentTrackAlbumCommand}"
+                              ToolTip.Tip="View album">
+                        <TextBlock Text="{Binding CurrentTrack.Album}"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Button>
+                    </Grid>
                   </StackPanel>
                 </Grid>
 
@@ -113,6 +160,35 @@
                           PointerMoved="OnQueueRowPointerMoved"
                           PointerReleased="OnQueueRowPointerReleased"
                           PointerCaptureLost="OnQueueRowPointerCaptureLost">
+                    <Border.ContextMenu>
+                      <ContextMenu>
+                        <MenuItem Header="Go to Artist"
+                                  Tag="{Binding}"
+                                  Click="OnGoToTrackArtistClicked">
+                          <MenuItem.Icon>
+                            <PathIcon Width="14" Height="14"
+                                      Data="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
+                          </MenuItem.Icon>
+                        </MenuItem>
+                        <MenuItem Header="Go to Album"
+                                  Tag="{Binding}"
+                                  Click="OnGoToTrackAlbumClicked">
+                          <MenuItem.Icon>
+                            <PathIcon Width="14" Height="14"
+                                      Data="M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A9,9 0 0,0 21,12A9,9 0 0,0 12,3M12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14Z" />
+                          </MenuItem.Icon>
+                        </MenuItem>
+                        <Separator />
+                        <MenuItem Header="Open Containing Folder"
+                                  Tag="{Binding}"
+                                  Click="OnOpenTrackDirectoryClicked">
+                          <MenuItem.Icon>
+                            <PathIcon Width="14" Height="14"
+                                      Data="M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z" />
+                          </MenuItem.Icon>
+                        </MenuItem>
+                      </ContextMenu>
+                    </Border.ContextMenu>
                     <Grid ColumnDefinitions="34,*,Auto">
                       <Border Grid.Column="0" Width="34" Height="34" CornerRadius="6" ClipToBounds="True"
                               BorderThickness="1" BorderBrush="{DynamicResource SubtleBorderBrush}">
@@ -126,7 +202,24 @@
                       </Border>
                       <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        <Grid ColumnDefinitions="Auto,Auto,*">
+                          <Button Grid.Column="0"
+                                  Classes="link-btn"
+                                  MaxWidth="96"
+                                  Tag="{Binding}"
+                                  Click="OnQueueArtistClicked"
+                                  ToolTip.Tip="View artist">
+                            <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                          </Button>
+                          <TextBlock Grid.Column="1" Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                          <Button Grid.Column="2"
+                                  Classes="link-btn"
+                                  Tag="{Binding}"
+                                  Click="OnQueueAlbumClicked"
+                                  ToolTip.Tip="View album">
+                            <TextBlock Text="{Binding Album}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                          </Button>
+                        </Grid>
                       </StackPanel>
                       <TextBlock Grid.Column="2"
                                  Text="{Binding FormattedDuration}"
