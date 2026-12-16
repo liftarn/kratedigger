@@ -36,6 +36,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private List<TrackItem> _playQueue = [];
     private bool _isSyncingPosition;
+    private bool _suppressSearchRefresh;
     private bool _suppressStartupSave;
     private bool _suppressNextDirectorySyncedToast;
     private bool _isManualOrStartupScanActive;
@@ -1635,17 +1636,26 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(LastPlayedSortLabel));
     }
 
-    private void ClearSearchWithoutRefresh()
+    private void SetSearchQueryWithoutRefresh(string value)
     {
         _searchDebounceCts?.Cancel();
         _searchDebounceCts?.Dispose();
         _searchDebounceCts = null;
-        if (!string.IsNullOrEmpty(_searchQuery))
+        if (!string.Equals(SearchQuery, value, StringComparison.Ordinal))
         {
-            _searchQuery = string.Empty;
-            OnPropertyChanged(nameof(SearchQuery));
+            _suppressSearchRefresh = true;
+            try
+            {
+                SearchQuery = value;
+            }
+            finally
+            {
+                _suppressSearchRefresh = false;
+            }
         }
     }
+
+    private void ClearSearchWithoutRefresh() => SetSearchQueryWithoutRefresh(string.Empty);
 
     private void PushNavHistory()
     {
@@ -1664,6 +1674,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnSearchQueryChanged(string value)
     {
+        if (_suppressSearchRefresh) return;
         _libraryLimit = LibraryPageSize;
         _ = DebouncedSearchRefreshAsync();
     }
@@ -1953,14 +1964,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         var prev = _navBackStack.Pop();
-        _searchDebounceCts?.Cancel();
-        _searchDebounceCts?.Dispose();
-        _searchDebounceCts = null;
-        if (!string.Equals(_searchQuery, prev.SearchQuery, StringComparison.Ordinal))
-        {
-            _searchQuery = prev.SearchQuery;
-            OnPropertyChanged(nameof(SearchQuery));
-        }
+        SetSearchQueryWithoutRefresh(prev.SearchQuery);
 
         _libraryLimit = LibraryPageSize;
         ActiveDestinationKind = prev.DestinationKind;
