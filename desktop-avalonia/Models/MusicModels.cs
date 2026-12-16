@@ -366,6 +366,7 @@ public sealed partial class TrackItem : ObservableObject
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
     public string Album { get; set; } = string.Empty;
+    public string AlbumArtist { get; set; } = string.Empty;
     public int? TrackNumber { get; set; }
     public double DurationSeconds { get; set; }
     public AudioFormat Format { get; set; }
@@ -571,6 +572,10 @@ public sealed class AlbumStatItem
     public int Rank { get; set; }
     public string Album { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
+    public bool CanOpenArtist { get; set; } = true;
+    public bool CannotOpenArtist => !CanOpenArtist;
+    public string SampleFilePath { get; set; } = string.Empty;
+    public string? MbidRelease { get; set; }
     public int PlayCount { get; set; }
     public byte[]? CoverArtBytes { get; set; }
     public string PlayCountLabel => $"{PlayCount} {(PlayCount == 1 ? "play" : "plays")}";
@@ -691,6 +696,10 @@ public sealed partial class AlbumBrowseItem : ObservableObject
 
     public string Album { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
+    public bool CanOpenArtist { get; set; } = true;
+    public bool CannotOpenArtist => !CanOpenArtist;
+    public string SampleFilePath { get; set; } = string.Empty;
+    public string? MbidRelease { get; set; }
     public int TrackCount { get; set; }
     public int PlayCount { get; set; }
     public double TotalDurationSeconds { get; set; }
@@ -768,10 +777,20 @@ public sealed class PlayEventItem
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
     public string Album { get; set; } = string.Empty;
+    public string FilePath { get; set; } = string.Empty;
+    public string? MbidRelease { get; set; }
     public DateTimeOffset PlayedAt { get; set; }
     public string Subtitle => $"{Artist} · {Album}";
     public string FormattedPlayedAt => FormatHelpers.FormatExactTimestamp(PlayedAt);
 }
+
+public sealed record AlbumTracksResult(
+    List<TrackItem> Tracks,
+    string DisplayArtist,
+    bool CanOpenArtist,
+    string? SampleFilePath,
+    string? SampleMbidRelease
+);
 
 public sealed class LibraryStatsSummary
 {

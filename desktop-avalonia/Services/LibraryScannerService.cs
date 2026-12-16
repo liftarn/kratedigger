@@ -322,6 +322,7 @@ public sealed class LibraryScannerService : IDisposable
         var title = Path.GetFileNameWithoutExtension(filePath);
         var artist = "Unknown Artist";
         var album = info.Directory?.Name ?? "Local Library";
+        var albumArtist = string.Empty;
         int? trackNumber = null;
         double duration = 0;
         int? sampleRate = null;
@@ -337,6 +338,7 @@ public sealed class LibraryScannerService : IDisposable
             if (!string.IsNullOrWhiteSpace(tagFile.Tag.Title)) title = tagFile.Tag.Title.Trim();
             if (!string.IsNullOrWhiteSpace(tagFile.Tag.FirstPerformer)) artist = tagFile.Tag.FirstPerformer.Trim();
             if (!string.IsNullOrWhiteSpace(tagFile.Tag.Album)) album = tagFile.Tag.Album.Trim();
+            if (!string.IsNullOrWhiteSpace(tagFile.Tag.FirstAlbumArtist)) albumArtist = tagFile.Tag.FirstAlbumArtist.Trim();
             if (tagFile.Tag.Track > 0) trackNumber = (int)tagFile.Tag.Track;
 
             duration = tagFile.Properties.Duration.TotalSeconds;
@@ -366,6 +368,7 @@ public sealed class LibraryScannerService : IDisposable
             Title = title,
             Artist = artist,
             Album = album,
+            AlbumArtist = albumArtist,
             TrackNumber = trackNumber,
             DurationSeconds = duration,
             Format = format,

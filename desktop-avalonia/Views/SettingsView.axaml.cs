@@ -164,7 +164,7 @@ public partial class SettingsView : UserControl
         if (DataContext is not MainWindowViewModel vm) return;
         if (sender is Control { Tag: ScrobbleQueueEntry entry })
         {
-            vm.OpenAlbum(entry.Album, entry.Artist);
+            vm.OpenAlbum(entry.Album, entry.Artist, mbidReleaseHint: entry.MbidRelease);
         }
     }
 

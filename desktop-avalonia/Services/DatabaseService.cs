@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using KrateDigger.Models;
@@ -224,6 +225,7 @@ public sealed class DatabaseService
         ";
         cmd.ExecuteNonQuery();
 
+        EnsureColumn(conn, "tracks", "album_artist", "TEXT");
         EnsureColumn(conn, "tracks", "mbid_recording", "TEXT");
         EnsureColumn(conn, "tracks", "mbid_release", "TEXT");
         EnsureColumn(conn, "tracks", "mbid_artist", "TEXT");
@@ -335,12 +337,12 @@ public sealed class DatabaseService
                 ins.Transaction = tx;
                 ins.CommandText = @"
                     INSERT INTO tracks (
-                        file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
+                        file_path, file_name, file_mtime_ticks, file_size, title, artist, album, album_artist,
                         track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
                         mbid_recording, mbid_release, mbid_artist,
                         is_liked, play_count, last_played_at, indexed_at, updated_at, missing, needs_enrichment
                     ) VALUES (
-                        $path, $fname, $mtime, $size, $title, $artist, $album,
+                        $path, $fname, $mtime, $size, $title, $artist, $album, $albumArtist,
                         $num, $dur, $fmt, $sr, $bd, $cover,
                         $mbRec, $mbRel, $mbArt,
                         0, 0, NULL, $now, $now, 0, 0
@@ -352,6 +354,7 @@ public sealed class DatabaseService
                 ins.Parameters.AddWithValue("$title", item.Title);
                 ins.Parameters.AddWithValue("$artist", item.Artist);
                 ins.Parameters.AddWithValue("$album", item.Album);
+                ins.Parameters.AddWithValue("$albumArtist", string.IsNullOrWhiteSpace(item.AlbumArtist) ? DBNull.Value : item.AlbumArtist.Trim());
                 ins.Parameters.AddWithValue("$num", (object?)item.TrackNumber ?? DBNull.Value);
                 ins.Parameters.AddWithValue("$dur", item.DurationSeconds);
                 ins.Parameters.AddWithValue("$fmt", item.Format.ToString());
@@ -381,6 +384,7 @@ public sealed class DatabaseService
                         title = $title,
                         artist = $artist,
                         album = $album,
+                        album_artist = $albumArtist,
                         track_number = $num,
                         duration_sec = $dur,
                         format = $fmt,
@@ -400,6 +404,7 @@ public sealed class DatabaseService
                 upd.Parameters.AddWithValue("$title", item.Title);
                 upd.Parameters.AddWithValue("$artist", item.Artist);
                 upd.Parameters.AddWithValue("$album", item.Album);
+                upd.Parameters.AddWithValue("$albumArtist", string.IsNullOrWhiteSpace(item.AlbumArtist) ? DBNull.Value : item.AlbumArtist.Trim());
                 upd.Parameters.AddWithValue("$num", (object?)item.TrackNumber ?? DBNull.Value);
                 upd.Parameters.AddWithValue("$dur", item.DurationSeconds);
                 upd.Parameters.AddWithValue("$fmt", item.Format.ToString());
@@ -979,6 +984,260 @@ public sealed class DatabaseService
         return val is byte[] bytes && bytes.Length > 0 ? bytes : null;
     }
 
+    private static readonly Regex DiscSubfolderRegex = new(
+        @"^(?:cd|disc|disk|vol(?:ume)?)\s*[-_.]?\s*\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly HashSet<string> GenericCompilationArtists = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Various Artists", "Various", "VA", "V.A.", "Compilation", "Unknown Artist"
+    };
+
+    public static bool IsNonAlbumName(string? album)
+    {
+        if (string.IsNullOrWhiteSpace(album)) return true;
+        var trimmed = album.Trim();
+        return string.Equals(trimmed, "[standalone recordings]", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "standalone recordings", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeAlbumDirectory(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return string.Empty;
+        var normalizedPath = filePath.Replace('\\', '/');
+        var lastSlash = normalizedPath.LastIndexOf('/');
+        if (lastSlash <= 0) return string.Empty;
+
+        var dir = normalizedPath[..lastSlash].TrimEnd('/');
+        var folderSlash = dir.LastIndexOf('/');
+        if (folderSlash >= 0)
+        {
+            var leaf = dir[(folderSlash + 1)..];
+            if (DiscSubfolderRegex.IsMatch(leaf) && folderSlash > 0)
+            {
+                dir = dir[..folderSlash];
+            }
+        }
+        return dir.ToLowerInvariant();
+    }
+
+    private static string ComputeAlbumGroupKey(
+        string album,
+        string? albumArtist,
+        string? mbidRelease,
+        string? filePath)
+    {
+        var albumKey = album.Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(mbidRelease))
+        {
+            return $"mb:{albumKey}|{mbidRelease.Trim().ToLowerInvariant()}";
+        }
+        if (!string.IsNullOrWhiteSpace(albumArtist))
+        {
+            return $"aa:{albumKey}|{albumArtist.Trim().ToLowerInvariant()}";
+        }
+        var dir = NormalizeAlbumDirectory(filePath);
+        return $"dir:{albumKey}|{dir}";
+    }
+
+    private static (string DisplayArtist, bool CanOpenArtist) ResolveAlbumArtistDisplay(
+        IReadOnlyCollection<(string Artist, string? AlbumArtist)> tracks)
+    {
+        if (tracks.Count == 0)
+        {
+            return ("Unknown Artist", false);
+        }
+
+        var albumArtistCounts = new Dictionary<string, (string Canonical, int Count)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, aa) in tracks)
+        {
+            var trimmed = aa?.Trim();
+            if (string.IsNullOrEmpty(trimmed)) continue;
+            if (albumArtistCounts.TryGetValue(trimmed, out var cur))
+            {
+                albumArtistCounts[trimmed] = (cur.Canonical, cur.Count + 1);
+            }
+            else
+            {
+                albumArtistCounts[trimmed] = (trimmed, 1);
+            }
+        }
+
+        if (albumArtistCounts.Count > 0)
+        {
+            var topAa = albumArtistCounts.Values
+                .OrderByDescending(x => x.Count)
+                .ThenBy(x => x.Canonical, StringComparer.OrdinalIgnoreCase)
+                .First()
+                .Canonical;
+
+            if (GenericCompilationArtists.Contains(topAa))
+            {
+                return (string.Equals(topAa, "Unknown Artist", StringComparison.OrdinalIgnoreCase)
+                    ? "Unknown Artist"
+                    : "Various Artists", false);
+            }
+            return (topAa, true);
+        }
+
+        var artistCounts = new Dictionary<string, (string Canonical, int Count)>(StringComparer.OrdinalIgnoreCase);
+        var totalTracks = tracks.Count;
+        foreach (var (art, _) in tracks)
+        {
+            var trimmed = art?.Trim();
+            if (string.IsNullOrEmpty(trimmed) || string.Equals(trimmed, "Unknown Artist", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (artistCounts.TryGetValue(trimmed, out var cur))
+            {
+                artistCounts[trimmed] = (cur.Canonical, cur.Count + 1);
+            }
+            else
+            {
+                artistCounts[trimmed] = (trimmed, 1);
+            }
+        }
+
+        if (artistCounts.Count == 0)
+        {
+            return ("Unknown Artist", false);
+        }
+
+        if (artistCounts.Count == 1)
+        {
+            var single = artistCounts.Values.First().Canonical;
+            return GenericCompilationArtists.Contains(single)
+                ? (single, false)
+                : (single, true);
+        }
+
+        var topArtist = artistCounts.Values
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.Canonical, StringComparer.OrdinalIgnoreCase)
+            .First();
+
+        if (topArtist.Count * 2 > totalTracks && !GenericCompilationArtists.Contains(topArtist.Canonical))
+        {
+            return (topArtist.Canonical, true);
+        }
+
+        return ("Various Artists", false);
+    }
+
+    private sealed class AlbumTrackMeta
+    {
+        public long Id { get; init; }
+        public string Album { get; init; } = string.Empty;
+        public string Artist { get; init; } = string.Empty;
+        public string AlbumArtist { get; init; } = string.Empty;
+        public string MbidRelease { get; init; } = string.Empty;
+        public string FilePath { get; init; } = string.Empty;
+        public int PlayCount { get; init; }
+        public double DurationSeconds { get; init; }
+        public int CoverLength { get; init; }
+    }
+
+    private static (List<long> TrackIds, string DisplayArtist, bool CanOpenArtist, string? SampleFilePath, string? SampleMbidRelease) ResolveAlbumGroup(
+        SqliteConnection conn,
+        string albumName,
+        string? artistHint,
+        string? filePathHint,
+        string? mbidReleaseHint)
+    {
+        var candidates = new List<AlbumTrackMeta>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+                SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path
+                FROM tracks
+                WHERE missing = 0 AND album = $album COLLATE NOCASE
+                ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            cmd.Parameters.AddWithValue("$album", albumName.Trim());
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                candidates.Add(new AlbumTrackMeta
+                {
+                    Id = r.GetInt64(0),
+                    Album = r.GetString(1),
+                    Artist = r.GetString(2),
+                    AlbumArtist = r.GetString(3),
+                    MbidRelease = r.GetString(4),
+                    FilePath = r.GetString(5)
+                });
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return ([], artistHint?.Trim() ?? string.Empty, !string.IsNullOrWhiteSpace(artistHint) && !GenericCompilationArtists.Contains(artistHint.Trim()), null, null);
+        }
+
+        var groups = candidates
+            .GroupBy(c => ComputeAlbumGroupKey(c.Album, c.AlbumArtist, c.MbidRelease, c.FilePath), StringComparer.Ordinal)
+            .Select(g => g.ToList())
+            .ToList();
+
+        List<AlbumTrackMeta> selectedGroup;
+        if (groups.Count == 1)
+        {
+            selectedGroup = groups[0];
+        }
+        else
+        {
+            List<AlbumTrackMeta>? matched = null;
+
+            if (!string.IsNullOrWhiteSpace(mbidReleaseHint))
+            {
+                var mbHint = mbidReleaseHint.Trim();
+                matched = groups.FirstOrDefault(g => g.Any(t => string.Equals(t.MbidRelease, mbHint, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (matched is null && !string.IsNullOrWhiteSpace(filePathHint))
+            {
+                var dirHint = NormalizeAlbumDirectory(filePathHint);
+                if (!string.IsNullOrEmpty(dirHint))
+                {
+                    matched = groups.FirstOrDefault(g => g.Any(t => string.Equals(NormalizeAlbumDirectory(t.FilePath), dirHint, StringComparison.Ordinal)));
+                }
+            }
+
+            if (matched is null && !string.IsNullOrWhiteSpace(artistHint))
+            {
+                var artHint = artistHint.Trim();
+                if (GenericCompilationArtists.Contains(artHint))
+                {
+                    matched = groups.FirstOrDefault(g =>
+                        !ResolveAlbumArtistDisplay(g.Select(t => (t.Artist, (string?)t.AlbumArtist)).ToList()).CanOpenArtist);
+                }
+                else
+                {
+                    matched = groups.FirstOrDefault(g =>
+                        string.Equals(ResolveAlbumArtistDisplay(g.Select(t => (t.Artist, (string?)t.AlbumArtist)).ToList()).DisplayArtist, artHint, StringComparison.OrdinalIgnoreCase));
+                    matched ??= groups.FirstOrDefault(g =>
+                        g.Any(t => string.Equals(t.Artist, artHint, StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(t.AlbumArtist, artHint, StringComparison.OrdinalIgnoreCase)));
+                }
+            }
+
+            selectedGroup = matched ?? groups[0];
+        }
+
+        var (displayArtist, canOpenArtist) = ResolveAlbumArtistDisplay(
+            selectedGroup.Select(t => (t.Artist, (string?)t.AlbumArtist)).ToList());
+        var sampleFilePath = selectedGroup.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.FilePath))?.FilePath;
+        var sampleMbid = selectedGroup.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.MbidRelease))?.MbidRelease;
+
+        return (
+            selectedGroup.Select(t => t.Id).ToList(),
+            displayArtist,
+            canOpenArtist,
+            sampleFilePath,
+            string.IsNullOrWhiteSpace(sampleMbid) ? null : sampleMbid
+        );
+    }
+
     public List<byte[]> GetPlaylistHeaderCovers(
         NavDestinationKind dest,
         SmartPlaylistType smartType,
@@ -987,7 +1246,9 @@ public sealed class DatabaseService
         long? preserveNeverPlayedId = null,
         long? preserveRandomMixId = null,
         string? artistName = null,
-        string? albumName = null)
+        string? albumName = null,
+        string? albumFilePath = null,
+        string? albumMbidRelease = null)
     {
         var list = new List<byte[]>(4);
         if (dest == NavDestinationKind.Library || dest == NavDestinationKind.Statistics || dest == NavDestinationKind.Settings)
@@ -1019,13 +1280,10 @@ public sealed class DatabaseService
         else if (dest == NavDestinationKind.Album)
         {
             if (string.IsNullOrWhiteSpace(albumName)) return list;
-            cmd.Parameters.AddWithValue("$album", albumName.Trim());
-            var whereClause = "missing = 0 AND album = $album COLLATE NOCASE AND cover_art IS NOT NULL AND length(cover_art) > 0";
-            if (!string.IsNullOrWhiteSpace(artistName))
-            {
-                whereClause += " AND artist = $artist COLLATE NOCASE";
-                cmd.Parameters.AddWithValue("$artist", artistName.Trim());
-            }
+            var (matchedIds, _, _, _, _) = ResolveAlbumGroup(conn, albumName, artistName, albumFilePath, albumMbidRelease);
+            if (matchedIds.Count == 0) return list;
+            var idListSql = string.Join(",", matchedIds);
+            var whereClause = $"missing = 0 AND id IN ({idListSql}) AND cover_art IS NOT NULL AND length(cover_art) > 0";
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
                 whereClause += " AND (title LIKE $q OR artist LIKE $q OR album LIKE $q)";
@@ -1590,26 +1848,29 @@ public sealed class DatabaseService
         return list;
     }
 
-    public List<TrackItem> GetAlbumTracks(
+    public AlbumTracksResult GetAlbumTracks(
         string album,
-        string? artist = null,
+        string? artistHint = null,
+        string? filePathHint = null,
+        string? mbidReleaseHint = null,
         string? searchQuery = null,
         SortColumn sortColumn = SortColumn.Default,
         bool sortAsc = true)
     {
-        var whereClause = "missing = 0 AND album = $album COLLATE NOCASE";
-        var orderClause = ResolveOrderBy(sortColumn, sortAsc, "COALESCE(track_number, 9999) ASC, title COLLATE NOCASE ASC");
-
         using var conn = OpenConnection();
-        using var cmd = conn.CreateCommand();
-        cmd.Parameters.AddWithValue("$album", album.Trim());
+        var (matchedIds, displayArtist, canOpenArtist, sampleFilePath, sampleMbid) =
+            ResolveAlbumGroup(conn, album, artistHint, filePathHint, mbidReleaseHint);
 
-        if (!string.IsNullOrWhiteSpace(artist))
+        if (matchedIds.Count == 0)
         {
-            whereClause += " AND artist = $artist COLLATE NOCASE";
-            cmd.Parameters.AddWithValue("$artist", artist.Trim());
+            return new AlbumTracksResult([], displayArtist, canOpenArtist, sampleFilePath, sampleMbid);
         }
 
+        var idListSql = string.Join(",", matchedIds);
+        var whereClause = $"missing = 0 AND id IN ({idListSql})";
+        var orderClause = ResolveOrderBy(sortColumn, sortAsc, "COALESCE(track_number, 9999) ASC, title COLLATE NOCASE ASC");
+
+        using var cmd = conn.CreateCommand();
         if (!string.IsNullOrWhiteSpace(searchQuery))
         {
             whereClause += " AND (title LIKE $q OR artist LIKE $q OR album LIKE $q)";
@@ -1625,13 +1886,13 @@ public sealed class DatabaseService
             WHERE {whereClause}
             ORDER BY {orderClause}";
 
-        var list = new List<TrackItem>();
+        var list = new List<TrackItem>(matchedIds.Count);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
             list.Add(ReadTrackRow(r, hasInlineCoverBlob: false));
         }
-        return list;
+        return new AlbumTracksResult(list, displayArtist, canOpenArtist, sampleFilePath, sampleMbid);
     }
 
     public List<ArtistBrowseItem> GetLibraryArtists(string? searchQuery = null)
@@ -1649,7 +1910,10 @@ public sealed class DatabaseService
         cmd.CommandText = $@"
             SELECT MIN(artist) AS artist_name,
                    COUNT(*) AS track_count,
-                   COUNT(DISTINCT LOWER(album)) AS album_count,
+                   COUNT(DISTINCT CASE
+                       WHEN LOWER(TRIM(album)) IN ('[standalone recordings]', 'standalone recordings', '') THEN NULL
+                       ELSE LOWER(album)
+                   END) AS album_count,
                    COALESCE(SUM(play_count), 0) AS plays,
                    COALESCE(SUM(duration_sec), 0) AS total_dur,
                    MAX(CASE WHEN cover_art IS NOT NULL AND length(cover_art) > 0 THEN id ELSE 0 END) AS sample_track_id,
@@ -1679,50 +1943,93 @@ public sealed class DatabaseService
 
     public List<AlbumBrowseItem> GetLibraryAlbums(string? searchQuery = null, string? artistFilter = null)
     {
-        var whereClause = "missing = 0";
+        var allRows = new List<AlbumTrackMeta>();
         using var conn = OpenConnection();
-        using var cmd = conn.CreateCommand();
-
-        if (!string.IsNullOrWhiteSpace(artistFilter))
+        using (var cmd = conn.CreateCommand())
         {
-            whereClause += " AND artist = $artist COLLATE NOCASE";
-            cmd.Parameters.AddWithValue("$artist", artistFilter.Trim());
+            cmd.CommandText = @"
+                SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                       play_count, duration_sec, COALESCE(length(cover_art), 0)
+                FROM tracks
+                WHERE missing = 0
+                ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var albumName = r.GetString(1);
+                if (IsNonAlbumName(albumName)) continue;
+
+                allRows.Add(new AlbumTrackMeta
+                {
+                    Id = r.GetInt64(0),
+                    Album = albumName,
+                    Artist = r.GetString(2),
+                    AlbumArtist = r.GetString(3),
+                    MbidRelease = r.GetString(4),
+                    FilePath = r.GetString(5),
+                    PlayCount = r.GetInt32(6),
+                    DurationSeconds = r.GetDouble(7),
+                    CoverLength = r.GetInt32(8)
+                });
+            }
         }
 
-        if (!string.IsNullOrWhiteSpace(searchQuery))
-        {
-            whereClause += " AND (album LIKE $q OR artist LIKE $q)";
-            cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
-        }
-
-        cmd.CommandText = $@"
-            SELECT MIN(album) AS album_name,
-                   MIN(artist) AS artist_name,
-                   COUNT(*) AS track_count,
-                   COALESCE(SUM(play_count), 0) AS plays,
-                   COALESCE(SUM(duration_sec), 0) AS total_dur,
-                   MAX(CASE WHEN cover_art IS NOT NULL AND length(cover_art) > 0 THEN id ELSE 0 END) AS sample_track_id,
-                   MAX(CASE WHEN cover_art IS NOT NULL AND length(cover_art) > 0 THEN length(cover_art) ELSE 0 END) AS sample_cover_len
-            FROM tracks
-            WHERE {whereClause}
-            GROUP BY LOWER(album), LOWER(artist)
-            ORDER BY album_name COLLATE NOCASE ASC, artist_name COLLATE NOCASE ASC";
-
+        var trimmedArtistFilter = artistFilter?.Trim();
+        var trimmedQuery = searchQuery?.Trim();
         var list = new List<AlbumBrowseItem>();
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
+
+        foreach (var group in allRows.GroupBy(
+            t => ComputeAlbumGroupKey(t.Album, t.AlbumArtist, t.MbidRelease, t.FilePath),
+            StringComparer.Ordinal))
         {
+            var tracks = group.ToList();
+            if (!string.IsNullOrEmpty(trimmedArtistFilter) &&
+                !tracks.Any(t => string.Equals(t.Artist, trimmedArtistFilter, StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(t.AlbumArtist, trimmedArtistFilter, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var canonicalAlbum = tracks[0].Album;
+            var (displayArtist, canOpenArtist) = ResolveAlbumArtistDisplay(
+                tracks.Select(t => (t.Artist, (string?)t.AlbumArtist)).ToList());
+
+            if (!string.IsNullOrEmpty(trimmedQuery))
+            {
+                var matchesQuery =
+                    canonicalAlbum.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase) ||
+                    displayArtist.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase) ||
+                    tracks.Any(t =>
+                        t.Artist.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase) ||
+                        t.AlbumArtist.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase));
+                if (!matchesQuery) continue;
+            }
+
+            var coverSample = tracks.FirstOrDefault(t => t.CoverLength > 0);
+            var sampleFilePath = tracks.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.FilePath))?.FilePath ?? string.Empty;
+            var sampleMbid = tracks.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.MbidRelease))?.MbidRelease;
+
             list.Add(new AlbumBrowseItem
             {
-                Album = r.GetString(0),
-                Artist = r.GetString(1),
-                TrackCount = r.GetInt32(2),
-                PlayCount = r.GetInt32(3),
-                TotalDurationSeconds = r.GetDouble(4),
-                SampleTrackId = r.GetInt64(5),
-                CoverArtByteLength = r.GetInt32(6)
+                Album = canonicalAlbum,
+                Artist = displayArtist,
+                CanOpenArtist = canOpenArtist,
+                SampleFilePath = sampleFilePath,
+                MbidRelease = string.IsNullOrWhiteSpace(sampleMbid) ? null : sampleMbid,
+                TrackCount = tracks.Count,
+                PlayCount = tracks.Sum(t => t.PlayCount),
+                TotalDurationSeconds = tracks.Sum(t => t.DurationSeconds),
+                SampleTrackId = coverSample?.Id ?? 0,
+                CoverArtByteLength = coverSample?.CoverLength ?? 0
             });
         }
+
+        list.Sort((a, b) =>
+        {
+            var cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Album, b.Album);
+            return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Artist, b.Artist);
+        });
+
         return list;
     }
 
@@ -2265,45 +2572,7 @@ public sealed class DatabaseService
                 }
             }
 
-            using (var alCmd = conn.CreateCommand())
-            {
-                alCmd.CommandText = @"
-                    SELECT album, artist, SUM(play_count) AS plays
-                    FROM tracks
-                    WHERE missing = 0 AND play_count > 0
-                    GROUP BY album, artist
-                    ORDER BY plays DESC, album COLLATE NOCASE ASC
-                    LIMIT 10";
-                using var r = alCmd.ExecuteReader();
-                int rank = 1;
-                while (r.Read())
-                {
-                    summary.TopAlbums.Add(new AlbumStatItem
-                    {
-                        Rank = rank++,
-                        Album = r.GetString(0),
-                        Artist = r.GetString(1),
-                        PlayCount = r.GetInt32(2)
-                    });
-                }
-            }
-
-            foreach (var albumItem in summary.TopAlbums)
-            {
-                using var coverCmd = conn.CreateCommand();
-                coverCmd.CommandText = @"
-                    SELECT cover_art
-                    FROM tracks
-                    WHERE missing = 0 AND album = $album AND artist = $artist
-                      AND cover_art IS NOT NULL AND length(cover_art) > 0
-                    LIMIT 1";
-                coverCmd.Parameters.AddWithValue("$album", albumItem.Album);
-                coverCmd.Parameters.AddWithValue("$artist", albumItem.Artist);
-                if (coverCmd.ExecuteScalar() is byte[] bytes && bytes.Length > 0)
-                {
-                    albumItem.CoverArtBytes = bytes;
-                }
-            }
+            PopulateTopAlbumsFromTracks(conn, summary.TopAlbums, periodPlaysByTrackId: null);
 
             using (var tCmd = conn.CreateCommand())
             {
@@ -2353,46 +2622,26 @@ public sealed class DatabaseService
                 }
             }
 
-            using (var alCmd = conn.CreateCommand())
+            var periodPlaysByTrack = new Dictionary<long, int>();
+            using (var pCmd = conn.CreateCommand())
             {
-                alCmd.CommandText = @"
-                    SELECT t.album, t.artist, COUNT(pe.id) AS plays
+                pCmd.CommandText = @"
+                    SELECT t.id, COUNT(pe.id) AS plays
                     FROM play_events pe
                     JOIN tracks t ON t.id = pe.track_id
                     WHERE t.missing = 0 AND pe.played_at >= $cutoff
-                    GROUP BY t.album, t.artist
-                    ORDER BY plays DESC, t.album COLLATE NOCASE ASC
-                    LIMIT 10";
-                alCmd.Parameters.AddWithValue("$cutoff", cutoffIso);
-                using var r = alCmd.ExecuteReader();
-                int rank = 1;
+                    GROUP BY t.id";
+                pCmd.Parameters.AddWithValue("$cutoff", cutoffIso);
+                using var r = pCmd.ExecuteReader();
                 while (r.Read())
                 {
-                    summary.TopAlbums.Add(new AlbumStatItem
-                    {
-                        Rank = rank++,
-                        Album = r.GetString(0),
-                        Artist = r.GetString(1),
-                        PlayCount = r.GetInt32(2)
-                    });
+                    periodPlaysByTrack[r.GetInt64(0)] = r.GetInt32(1);
                 }
             }
 
-            foreach (var albumItem in summary.TopAlbums)
+            if (periodPlaysByTrack.Count > 0)
             {
-                using var coverCmd = conn.CreateCommand();
-                coverCmd.CommandText = @"
-                    SELECT cover_art
-                    FROM tracks
-                    WHERE missing = 0 AND album = $album AND artist = $artist
-                      AND cover_art IS NOT NULL AND length(cover_art) > 0
-                    LIMIT 1";
-                coverCmd.Parameters.AddWithValue("$album", albumItem.Album);
-                coverCmd.Parameters.AddWithValue("$artist", albumItem.Artist);
-                if (coverCmd.ExecuteScalar() is byte[] bytes && bytes.Length > 0)
-                {
-                    albumItem.CoverArtBytes = bytes;
-                }
+                PopulateTopAlbumsFromTracks(conn, summary.TopAlbums, periodPlaysByTrack);
             }
 
             using (var tCmd = conn.CreateCommand())
@@ -2428,7 +2677,7 @@ public sealed class DatabaseService
         using (var evCmd = conn.CreateCommand())
         {
             evCmd.CommandText = @"
-                SELECT pe.id, t.title, t.artist, t.album, pe.played_at
+                SELECT pe.id, t.title, t.artist, t.album, pe.played_at, t.file_path, t.mbid_release
                 FROM play_events pe
                 JOIN tracks t ON t.id = pe.track_id
                 ORDER BY pe.played_at DESC
@@ -2436,18 +2685,107 @@ public sealed class DatabaseService
             using var r = evCmd.ExecuteReader();
             while (r.Read())
             {
+                var mbRel = r.IsDBNull(6) ? null : r.GetString(6);
                 summary.RecentEvents.Add(new PlayEventItem
                 {
                     Id = r.GetInt64(0),
                     Title = r.GetString(1),
                     Artist = r.GetString(2),
                     Album = r.GetString(3),
-                    PlayedAt = TryParseDate(r, 4) ?? DateTimeOffset.UtcNow
+                    PlayedAt = TryParseDate(r, 4) ?? DateTimeOffset.UtcNow,
+                    FilePath = r.IsDBNull(5) ? string.Empty : r.GetString(5),
+                    MbidRelease = string.IsNullOrWhiteSpace(mbRel) ? null : mbRel
                 });
             }
         }
 
         return summary;
+    }
+
+    private static void PopulateTopAlbumsFromTracks(
+        SqliteConnection conn,
+        List<AlbumStatItem> target,
+        Dictionary<long, int>? periodPlaysByTrackId)
+    {
+        var allRows = new List<AlbumTrackMeta>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+                SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                       play_count, COALESCE(length(cover_art), 0)
+                FROM tracks
+                WHERE missing = 0
+                ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var albumName = r.GetString(1);
+                if (IsNonAlbumName(albumName)) continue;
+
+                allRows.Add(new AlbumTrackMeta
+                {
+                    Id = r.GetInt64(0),
+                    Album = albumName,
+                    Artist = r.GetString(2),
+                    AlbumArtist = r.GetString(3),
+                    MbidRelease = r.GetString(4),
+                    FilePath = r.GetString(5),
+                    PlayCount = r.GetInt32(6),
+                    CoverLength = r.GetInt32(7)
+                });
+            }
+        }
+
+        var ranked = new List<(AlbumStatItem Item, long CoverTrackId)>();
+        foreach (var group in allRows.GroupBy(
+            t => ComputeAlbumGroupKey(t.Album, t.AlbumArtist, t.MbidRelease, t.FilePath),
+            StringComparer.Ordinal))
+        {
+            var tracks = group.ToList();
+            var plays = periodPlaysByTrackId is null
+                ? tracks.Sum(t => t.PlayCount)
+                : tracks.Sum(t => periodPlaysByTrackId.GetValueOrDefault(t.Id));
+            if (plays <= 0) continue;
+
+            var (displayArtist, canOpenArtist) = ResolveAlbumArtistDisplay(
+                tracks.Select(t => (t.Artist, (string?)t.AlbumArtist)).ToList());
+            var coverTrackId = tracks.FirstOrDefault(t => t.CoverLength > 0)?.Id ?? 0;
+            var sampleFilePath = tracks.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.FilePath))?.FilePath ?? string.Empty;
+            var sampleMbid = tracks.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.MbidRelease))?.MbidRelease;
+
+            ranked.Add((new AlbumStatItem
+            {
+                Album = tracks[0].Album,
+                Artist = displayArtist,
+                CanOpenArtist = canOpenArtist,
+                SampleFilePath = sampleFilePath,
+                MbidRelease = string.IsNullOrWhiteSpace(sampleMbid) ? null : sampleMbid,
+                PlayCount = plays
+            }, coverTrackId));
+        }
+
+        var top10 = ranked
+            .OrderByDescending(x => x.Item.PlayCount)
+            .ThenBy(x => x.Item.Album, StringComparer.OrdinalIgnoreCase)
+            .Take(10)
+            .ToList();
+
+        int rank = 1;
+        foreach (var (item, coverTrackId) in top10)
+        {
+            item.Rank = rank++;
+            if (coverTrackId > 0)
+            {
+                using var coverCmd = conn.CreateCommand();
+                coverCmd.CommandText = "SELECT cover_art FROM tracks WHERE id = $id LIMIT 1";
+                coverCmd.Parameters.AddWithValue("$id", coverTrackId);
+                if (coverCmd.ExecuteScalar() is byte[] bytes && bytes.Length > 0)
+                {
+                    item.CoverArtBytes = bytes;
+                }
+            }
+            target.Add(item);
+        }
     }
 
     public List<ScrobbleProviderConfig> GetProviders()
@@ -2781,6 +3119,7 @@ public sealed class DatabaseService
         public string? Title { get; init; }
         public string? Artist { get; init; }
         public string? Album { get; init; }
+        public string? AlbumArtist { get; init; }
         public int? TrackNumber { get; init; }
         public double DurationSeconds { get; init; }
         public long Size { get; init; }
@@ -2913,6 +3252,7 @@ public sealed class DatabaseService
         var titleExpr = cols.Contains("title") ? "s.title AS title" : "'' AS title";
         var artistExpr = cols.Contains("artist") ? "s.artist AS artist" : "'' AS artist";
         var albumExpr = cols.Contains("album") ? "s.album AS album" : "'' AS album";
+        var albumArtistExpr = cols.Contains("albumartist") ? "s.albumartist AS albumartist" : "'' AS albumartist";
         var sizeExpr = cols.Contains("filesize") ? "COALESCE(s.filesize, 0) AS filesize" : "0 AS filesize";
         var lastPlayedExpr = cols.Contains("lastplayed") ? "COALESCE(s.lastplayed, -1) AS lastplayed" : "-1 AS lastplayed";
         var trackNumExpr = cols.Contains("track") ? "COALESCE(s.track, 0) AS track_num" : "0 AS track_num";
@@ -2947,7 +3287,8 @@ public sealed class DatabaseService
                     {lengthExpr},
                     {mtimeExpr},
                     {sampleRateExpr},
-                    {bitDepthExpr}
+                    {bitDepthExpr},
+                    {albumArtistExpr}
                 FROM songs s
                 {dirJoin}
                 {unavailableWhere}";
@@ -2997,6 +3338,7 @@ public sealed class DatabaseService
                 var title = ReadClemText(cr, 2);
                 var artist = ReadClemText(cr, 3);
                 var album = ReadClemText(cr, 4);
+                var albumArtist = ReadClemText(cr, 13);
                 var size = cr.IsDBNull(5) ? 0L : Math.Max(0L, Convert.ToInt64(cr.GetValue(5)));
                 var trackNumVal = cr.IsDBNull(8) ? 0 : Convert.ToInt32(cr.GetValue(8));
                 var rawLen = cr.IsDBNull(9) ? 0L : Convert.ToInt64(cr.GetValue(9));
@@ -3022,6 +3364,7 @@ public sealed class DatabaseService
                     Title = title,
                     Artist = artist,
                     Album = album,
+                    AlbumArtist = albumArtist,
                     TrackNumber = trackNumVal > 0 ? trackNumVal : null,
                     DurationSeconds = durationSec,
                     Size = size,
@@ -3240,12 +3583,12 @@ public sealed class DatabaseService
             ins.Transaction = tx;
             ins.CommandText = @"
                 INSERT OR IGNORE INTO tracks (
-                    file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
+                    file_path, file_name, file_mtime_ticks, file_size, title, artist, album, album_artist,
                     track_number, duration_sec, format, sample_rate, bit_depth, cover_art,
                     mbid_recording, mbid_release, mbid_artist,
                     is_liked, play_count, last_played_at, indexed_at, updated_at, missing, needs_enrichment
                 ) VALUES (
-                    $path, $fname, $mtime, $size, $title, $artist, $album,
+                    $path, $fname, $mtime, $size, $title, $artist, $album, $albumArtist,
                     $num, $dur, $fmt, $sr, $bd, NULL,
                     NULL, NULL, NULL,
                     0, $pc, $lp, $now, $now, 0, 1
@@ -3257,6 +3600,7 @@ public sealed class DatabaseService
             ins.Parameters.AddWithValue("$title", title);
             ins.Parameters.AddWithValue("$artist", artist);
             ins.Parameters.AddWithValue("$album", album);
+            ins.Parameters.AddWithValue("$albumArtist", string.IsNullOrWhiteSpace(entry.AlbumArtist) ? DBNull.Value : entry.AlbumArtist.Trim());
             ins.Parameters.AddWithValue("$num", (object?)entry.TrackNumber ?? DBNull.Value);
             ins.Parameters.AddWithValue("$dur", entry.DurationSeconds);
             ins.Parameters.AddWithValue("$fmt", fmt.ToString());
@@ -3380,6 +3724,7 @@ public sealed class DatabaseService
                         title = $title,
                         artist = $artist,
                         album = $album,
+                        album_artist = $albumArtist,
                         track_number = $num,
                         duration_sec = $dur,
                         format = $fmt,
@@ -3399,6 +3744,7 @@ public sealed class DatabaseService
                 cmd.Parameters.AddWithValue("$title", meta.Title);
                 cmd.Parameters.AddWithValue("$artist", meta.Artist);
                 cmd.Parameters.AddWithValue("$album", meta.Album);
+                cmd.Parameters.AddWithValue("$albumArtist", string.IsNullOrWhiteSpace(meta.AlbumArtist) ? DBNull.Value : meta.AlbumArtist.Trim());
                 cmd.Parameters.AddWithValue("$num", (object?)meta.TrackNumber ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$dur", meta.DurationSeconds);
                 cmd.Parameters.AddWithValue("$fmt", meta.Format.ToString());

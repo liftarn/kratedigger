@@ -91,6 +91,7 @@
                            Foreground="{DynamicResource TextMutedBrush}"
                            VerticalAlignment="Center" />
                 <Button Classes="link-btn"
+                        IsVisible="{Binding IsAlbumArtistClickable}"
                         Command="{Binding OpenArtistCommand}"
                         CommandParameter="{Binding ActiveAlbumArtistName}"
                         ToolTip.Tip="View artist">
@@ -99,6 +100,12 @@
                              FontWeight="SemiBold"
                              Foreground="{DynamicResource TextSecondaryBrush}" />
                 </Button>
+                <TextBlock Text="{Binding ActiveAlbumArtistName}"
+                           IsVisible="{Binding IsAlbumArtistPlain}"
+                           FontSize="14.5"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           VerticalAlignment="Center" />
               </StackPanel>
               <TextBlock Text="{Binding HeaderDescription}"
                          IsVisible="{Binding HasHeaderDescription}"
@@ -386,6 +393,7 @@
                              FontWeight="SemiBold"
                              TextTrimming="CharacterEllipsis" />
                   <Button Classes="link-btn"
+                          IsVisible="{Binding CanOpenArtist}"
                           HorizontalAlignment="Left"
                           Tag="{Binding}"
                           Click="OnAlbumCardArtistClicked"
@@ -395,6 +403,11 @@
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                TextTrimming="CharacterEllipsis" />
                   </Button>
+                  <TextBlock Text="{Binding Artist}"
+                             IsVisible="{Binding CannotOpenArtist}"
+                             FontSize="12"
+                             Foreground="{DynamicResource TextSecondaryBrush}"
+                             TextTrimming="CharacterEllipsis" />
                   <TextBlock Text="{Binding MetaLabel}"
                              FontSize="11.5"
                              Foreground="{DynamicResource TextMutedBrush}"

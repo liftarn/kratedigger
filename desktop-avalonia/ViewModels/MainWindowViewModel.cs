@@ -80,6 +80,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    private string _activeAlbumArtistHint = string.Empty;
+    private string _activeAlbumFilePath = string.Empty;
+    private string _activeAlbumMbidRelease = string.Empty;
+
     private sealed record NavHistoryEntry(
         NavDestinationKind DestinationKind,
         SmartPlaylistType SmartPlaylist,
@@ -88,6 +92,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         string ArtistName,
         string AlbumName,
         string AlbumArtistName,
+        string AlbumArtistHint,
+        string AlbumFilePath,
+        string AlbumMbidRelease,
+        bool AlbumCanOpenArtist,
         string SearchQuery,
         SortColumn SortColumn,
         bool SortAscending);
@@ -101,7 +109,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private LibraryBrowseTab _activeLibraryTab = LibraryBrowseTab.Tracks;
     [ObservableProperty] private string _activeArtistName = string.Empty;
     [ObservableProperty] private string _activeAlbumName = string.Empty;
-    [ObservableProperty] private string _activeAlbumArtistName = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowAlbumArtistLink))]
+    [NotifyPropertyChangedFor(nameof(IsAlbumArtistClickable))]
+    [NotifyPropertyChangedFor(nameof(IsAlbumArtistPlain))]
+    private string _activeAlbumArtistName = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAlbumArtistClickable))]
+    [NotifyPropertyChangedFor(nameof(IsAlbumArtistPlain))]
+    private bool _activeAlbumCanOpenArtist = true;
 
     [ObservableProperty] private int _libraryCount;
     [ObservableProperty] private int _neverPlayedCount;
@@ -241,6 +259,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool ShowLibraryFooter => IsLibraryRoot && IsLibraryTracksTab;
     public bool ShowLibraryMetadata => IsLibraryRoot || IsArtistView || IsAlbumView;
     public bool ShowAlbumArtistLink => IsAlbumView && !string.IsNullOrWhiteSpace(ActiveAlbumArtistName);
+    public bool IsAlbumArtistClickable => ShowAlbumArtistLink && ActiveAlbumCanOpenArtist;
+    public bool IsAlbumArtistPlain => ShowAlbumArtistLink && !ActiveAlbumCanOpenArtist;
     public bool HasHeaderDescription => !string.IsNullOrWhiteSpace(HeaderDescription);
     public string BackButtonLabel => _navBackStack.Count > 0
         ? _navBackStack.Peek().DestinationKind switch
@@ -759,7 +779,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var libraryTab = ActiveLibraryTab;
         var artistName = ActiveArtistName;
         var albumName = ActiveAlbumName;
-        var albumArtistName = ActiveAlbumArtistName;
+        var albumArtistHint = _activeAlbumArtistHint;
+        var albumFilePath = _activeAlbumFilePath;
+        var albumMbidRelease = _activeAlbumMbidRelease;
         var search = SearchQuery;
         var sortCol = SortColumn;
         var sortAsc = SortAscending;
@@ -773,6 +795,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var playlists = _db.GetPlaylists();
 
             List<TrackItem>? tracks = null;
+            AlbumTracksResult? albumResult = null;
             List<ArtistBrowseItem>? artists = null;
             List<AlbumBrowseItem>? albums = null;
             List<AlbumBrowseItem>? artistAlbums = null;
@@ -793,7 +816,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             }
             else if (dest == NavDestinationKind.Album && !string.IsNullOrWhiteSpace(albumName))
             {
-                tracks = _db.GetAlbumTracks(albumName, string.IsNullOrWhiteSpace(albumArtistName) ? null : albumArtistName, search, sortCol, sortAsc);
+                albumResult = _db.GetAlbumTracks(
+                    albumName,
+                    string.IsNullOrWhiteSpace(albumArtistHint) ? null : albumArtistHint,
+                    string.IsNullOrWhiteSpace(albumFilePath) ? null : albumFilePath,
+                    string.IsNullOrWhiteSpace(albumMbidRelease) ? null : albumMbidRelease,
+                    search,
+                    sortCol,
+                    sortAsc);
+                tracks = albumResult.Tracks;
             }
             else if (dest == NavDestinationKind.UserPlaylist && playlistId.HasValue)
             {
@@ -808,7 +839,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 }
             }
 
-            return (counts, playlists, tracks, artists, albums, artistAlbums, summary);
+            return (counts, playlists, tracks, albumResult, artists, albums, artistAlbums, summary);
         });
 
         if (_disposed) return;
@@ -841,6 +872,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (data.artistAlbums is not null)
                 {
                     ApplyArtistAlbums(data.artistAlbums);
+                }
+                if (data.albumResult is not null)
+                {
+                    ApplyResolvedAlbumMetadata(data.albumResult);
                 }
                 ApplyTracks(data.tracks, incremental: incremental);
             }
@@ -876,7 +911,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 var libraryTab = ActiveLibraryTab;
                 var artistName = ActiveArtistName;
                 var albumName = ActiveAlbumName;
-                var albumArtistName = ActiveAlbumArtistName;
+                var albumArtistHint = _activeAlbumArtistHint;
+                var albumFilePath = _activeAlbumFilePath;
+                var albumMbidRelease = _activeAlbumMbidRelease;
                 var search = SearchQuery;
                 var sortCol = SortColumn;
                 var sortAsc = SortAscending;
@@ -889,6 +926,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     var counts = _db.GetSmartCounts(preserveId);
                     List<TrackItem>? tracks = null;
+                    AlbumTracksResult? albumResult = null;
                     List<ArtistBrowseItem>? artists = null;
                     List<AlbumBrowseItem>? albums = null;
                     List<AlbumBrowseItem>? artistAlbums = null;
@@ -911,7 +949,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                         }
                         else if (dest == NavDestinationKind.Album && !string.IsNullOrWhiteSpace(albumName))
                         {
-                            tracks = _db.GetAlbumTracks(albumName, string.IsNullOrWhiteSpace(albumArtistName) ? null : albumArtistName, search, sortCol, sortAsc);
+                            albumResult = _db.GetAlbumTracks(
+                                albumName,
+                                string.IsNullOrWhiteSpace(albumArtistHint) ? null : albumArtistHint,
+                                string.IsNullOrWhiteSpace(albumFilePath) ? null : albumFilePath,
+                                string.IsNullOrWhiteSpace(albumMbidRelease) ? null : albumMbidRelease,
+                                search,
+                                sortCol,
+                                sortAsc);
+                            tracks = albumResult.Tracks;
                         }
                         else if (dest == NavDestinationKind.UserPlaylist && playlistId.HasValue)
                         {
@@ -927,7 +973,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                         }
                     }
 
-                    return (counts, tracks, artists, albums, artistAlbums, summary);
+                    return (counts, tracks, albumResult, artists, albums, artistAlbums, summary);
                 });
 
                 if (_disposed) return;
@@ -960,6 +1006,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                         {
                             ApplyArtistAlbums(data.artistAlbums);
                         }
+                        if (data.albumResult is not null)
+                        {
+                            ApplyResolvedAlbumMetadata(data.albumResult);
+                        }
                         ApplyTracks(data.tracks, incremental: true);
                     }
                 }
@@ -985,7 +1035,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var libraryTab = ActiveLibraryTab;
         var artistName = ActiveArtistName;
         var albumName = ActiveAlbumName;
-        var albumArtistName = ActiveAlbumArtistName;
+        var albumArtistHint = _activeAlbumArtistHint;
+        var albumFilePath = _activeAlbumFilePath;
+        var albumMbidRelease = _activeAlbumMbidRelease;
         var search = SearchQuery;
         var sortCol = SortColumn;
         var sortAsc = SortAscending;
@@ -998,6 +1050,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var data = await Task.Run(() =>
             {
                 List<TrackItem>? rows = null;
+                AlbumTracksResult? albumResult = null;
                 List<ArtistBrowseItem>? artists = null;
                 List<AlbumBrowseItem>? albums = null;
                 List<AlbumBrowseItem>? artistAlbums = null;
@@ -1018,7 +1071,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 }
                 else if (dest == NavDestinationKind.Album && !string.IsNullOrWhiteSpace(albumName))
                 {
-                    rows = _db.GetAlbumTracks(albumName, string.IsNullOrWhiteSpace(albumArtistName) ? null : albumArtistName, search, sortCol, sortAsc);
+                    albumResult = _db.GetAlbumTracks(
+                        albumName,
+                        string.IsNullOrWhiteSpace(albumArtistHint) ? null : albumArtistHint,
+                        string.IsNullOrWhiteSpace(albumFilePath) ? null : albumFilePath,
+                        string.IsNullOrWhiteSpace(albumMbidRelease) ? null : albumMbidRelease,
+                        search,
+                        sortCol,
+                        sortAsc);
+                    rows = albumResult.Tracks;
                 }
                 else if (dest == NavDestinationKind.UserPlaylist && playlistId.HasValue)
                 {
@@ -1040,7 +1101,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     }
                 }
 
-                return (rows, artists, albums, artistAlbums, summary);
+                return (rows, albumResult, artists, albums, artistAlbums, summary);
             }, token);
 
             if (token.IsCancellationRequested || _disposed) return;
@@ -1064,6 +1125,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (data.artistAlbums is not null)
                 {
                     ApplyArtistAlbums(data.artistAlbums);
+                }
+                if (data.albumResult is not null)
+                {
+                    ApplyResolvedAlbumMetadata(data.albumResult);
                 }
                 ApplyTracks(data.rows, incremental);
             }
@@ -1124,6 +1189,25 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasMoreLibraryTracks));
         OnPropertyChanged(nameof(LibraryFooterSummary));
         OnPropertyChanged(nameof(LoadMoreLibraryButtonLabel));
+    }
+
+    private void ApplyResolvedAlbumMetadata(AlbumTracksResult albumResult)
+    {
+        if (ActiveDestinationKind != NavDestinationKind.Album) return;
+
+        if (!string.IsNullOrWhiteSpace(albumResult.DisplayArtist))
+        {
+            ActiveAlbumArtistName = albumResult.DisplayArtist;
+            ActiveAlbumCanOpenArtist = albumResult.CanOpenArtist;
+        }
+        if (string.IsNullOrWhiteSpace(_activeAlbumFilePath) && !string.IsNullOrWhiteSpace(albumResult.SampleFilePath))
+        {
+            _activeAlbumFilePath = albumResult.SampleFilePath;
+        }
+        if (string.IsNullOrWhiteSpace(_activeAlbumMbidRelease) && !string.IsNullOrWhiteSpace(albumResult.SampleMbidRelease))
+        {
+            _activeAlbumMbidRelease = albumResult.SampleMbidRelease;
+        }
     }
 
     private void ApplyTracks(List<TrackItem> rows, bool incremental)
@@ -1279,23 +1363,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             SelectedTrack = Tracks.FirstOrDefault(t => t.Id == prevSelectedId.Value);
         }
 
-        if (ActiveDestinationKind == NavDestinationKind.Album &&
-            string.IsNullOrWhiteSpace(ActiveAlbumArtistName) &&
-            Tracks.Count > 0)
-        {
-            var distinctArtists = Tracks
-                .Select(t => t.Artist)
-                .Where(a => !string.IsNullOrWhiteSpace(a))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(2)
-                .ToList();
-            if (distinctArtists.Count == 1)
-            {
-                ActiveAlbumArtistName = distinctArtists[0];
-                OnPropertyChanged(nameof(ShowAlbumArtistLink));
-            }
-        }
-
         UpdateHeaderMeta();
         NotifyContentVisibilityChanged();
     }
@@ -1393,13 +1460,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var search = SearchQuery;
             var preserveId = HeldNeverPlayedTrackIdOrNull;
             var preserveRandomMixId = HeldRandomMixTrackIdOrNull;
-            var artistArg = dest == NavDestinationKind.Artist ? ActiveArtistName : ActiveAlbumArtistName;
+            var artistArg = dest == NavDestinationKind.Artist ? ActiveArtistName : _activeAlbumArtistHint;
             var albumArg = dest == NavDestinationKind.Album ? ActiveAlbumName : null;
+            var albumFileArg = dest == NavDestinationKind.Album ? _activeAlbumFilePath : null;
+            var albumMbidArg = dest == NavDestinationKind.Album ? _activeAlbumMbidRelease : null;
 
             _ = Task.Run(() =>
             {
                 var rawCovers = _db.GetPlaylistHeaderCovers(
-                    dest, smart, playlistId, search, preserveId, preserveRandomMixId, artistArg, albumArg);
+                    dest, smart, playlistId, search, preserveId, preserveRandomMixId, artistArg, albumArg, albumFileArg, albumMbidArg);
                 var decoded = new List<Bitmap>(4);
                 foreach (var bytes in rawCovers)
                 {
@@ -1443,9 +1512,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         else if (ActiveDestinationKind == NavDestinationKind.Artist)
         {
-            var albumCount = ArtistAlbums.Count > 0
-                ? ArtistAlbums.Count
-                : Tracks.Select(t => t.Album).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            var albumCount = ArtistAlbums.Count;
             var albumWord = albumCount == 1 ? "album" : "albums";
             var trackWord = Tracks.Count == 1 ? "track" : "tracks";
             var totalDur = Tracks.Sum(t => t.DurationSeconds);
@@ -1503,6 +1570,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasHeaderDescription));
         OnPropertyChanged(nameof(ShowLibraryMetadata));
         OnPropertyChanged(nameof(ShowAlbumArtistLink));
+        OnPropertyChanged(nameof(IsAlbumArtistClickable));
+        OnPropertyChanged(nameof(IsAlbumArtistPlain));
         OnPropertyChanged(nameof(ShowCrateHeader));
         OnPropertyChanged(nameof(IsOneCover));
         OnPropertyChanged(nameof(IsTwoCovers));
@@ -1615,6 +1684,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowLibraryFooter));
         OnPropertyChanged(nameof(ShowLibraryMetadata));
         OnPropertyChanged(nameof(ShowAlbumArtistLink));
+        OnPropertyChanged(nameof(IsAlbumArtistClickable));
+        OnPropertyChanged(nameof(IsAlbumArtistPlain));
         OnPropertyChanged(nameof(BackButtonLabel));
         OnPropertyChanged(nameof(SearchWatermark));
         OnPropertyChanged(nameof(HasMoreLibraryTracks));
@@ -1667,6 +1738,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             ActiveArtistName,
             ActiveAlbumName,
             ActiveAlbumArtistName,
+            _activeAlbumArtistHint,
+            _activeAlbumFilePath,
+            _activeAlbumMbidRelease,
+            ActiveAlbumCanOpenArtist,
             SearchQuery,
             SortColumn,
             SortAscending));
@@ -1836,6 +1911,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
         ActiveAlbumArtistName = string.Empty;
+        _activeAlbumArtistHint = string.Empty;
+        _activeAlbumFilePath = string.Empty;
+        _activeAlbumMbidRelease = string.Empty;
+        ActiveAlbumCanOpenArtist = true;
         ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
@@ -1881,6 +1960,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = artist;
         ActiveAlbumName = string.Empty;
         ActiveAlbumArtistName = string.Empty;
+        _activeAlbumArtistHint = string.Empty;
+        _activeAlbumFilePath = string.Empty;
+        _activeAlbumMbidRelease = string.Empty;
+        ActiveAlbumCanOpenArtist = true;
         ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
@@ -1890,16 +1973,33 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _ = RefreshTracksAsync();
     }
 
-    public void OpenAlbum(string? albumName, string? artistName = null)
+    public void OpenAlbum(
+        string? albumName,
+        string? artistHint = null,
+        string? filePathHint = null,
+        string? mbidReleaseHint = null,
+        string? presetDisplayArtist = null,
+        bool? canOpenArtistHint = null)
     {
         var album = albumName?.Trim() ?? string.Empty;
-        var artist = artistName?.Trim() ?? string.Empty;
+        var artist = artistHint?.Trim() ?? string.Empty;
+        var filePath = filePathHint?.Trim() ?? string.Empty;
+        var mbidRelease = mbidReleaseHint?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(album)) return;
+
         if (ActiveDestinationKind == NavDestinationKind.Album &&
-            string.Equals(ActiveAlbumName, album, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(ActiveAlbumArtistName, artist, StringComparison.OrdinalIgnoreCase))
+            string.Equals(ActiveAlbumName, album, StringComparison.OrdinalIgnoreCase))
         {
-            return;
+            var sameMbid = !string.IsNullOrEmpty(mbidRelease) &&
+                           string.Equals(_activeAlbumMbidRelease, mbidRelease, StringComparison.OrdinalIgnoreCase);
+            var samePath = !string.IsNullOrEmpty(filePath) &&
+                           string.Equals(_activeAlbumFilePath, filePath, StringComparison.OrdinalIgnoreCase);
+            var sameArtist = string.Equals(ActiveAlbumArtistName, artist, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(_activeAlbumArtistHint, artist, StringComparison.OrdinalIgnoreCase);
+            if (sameMbid || samePath || (string.IsNullOrEmpty(mbidRelease) && string.IsNullOrEmpty(filePath) && sameArtist))
+            {
+                return;
+            }
         }
 
         PushNavHistory();
@@ -1909,7 +2009,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActivePlaylist = null;
         ActiveArtistName = string.Empty;
         ActiveAlbumName = album;
-        ActiveAlbumArtistName = artist;
+        _activeAlbumArtistHint = artist;
+        _activeAlbumFilePath = filePath;
+        _activeAlbumMbidRelease = mbidRelease;
+        ActiveAlbumArtistName = presetDisplayArtist?.Trim() ?? string.Empty;
+        ActiveAlbumCanOpenArtist = canOpenArtistHint ?? true;
         ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
@@ -1923,14 +2027,26 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void OpenAlbumItem(AlbumBrowseItem? item)
     {
         if (item is null) return;
-        OpenAlbum(item.Album, item.Artist);
+        OpenAlbum(
+            item.Album,
+            item.Artist,
+            item.SampleFilePath,
+            item.MbidRelease,
+            presetDisplayArtist: item.Artist,
+            canOpenArtistHint: item.CanOpenArtist);
     }
 
     [RelayCommand]
     public void OpenAlbumStat(AlbumStatItem? item)
     {
         if (item is null) return;
-        OpenAlbum(item.Album, item.Artist);
+        OpenAlbum(
+            item.Album,
+            item.Artist,
+            item.SampleFilePath,
+            item.MbidRelease,
+            presetDisplayArtist: item.Artist,
+            canOpenArtistHint: item.CanOpenArtist);
     }
 
     [RelayCommand]
@@ -1944,14 +2060,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void OpenTrackAlbum(TrackItem? track)
     {
         if (track is null) return;
-        OpenAlbum(track.Album, track.Artist);
+        OpenAlbum(track.Album, track.Artist, track.FilePath, track.MbidRelease);
     }
 
     [RelayCommand]
     public void OpenCurrentTrackAlbum()
     {
         if (CurrentTrack is null) return;
-        OpenAlbum(CurrentTrack.Album, CurrentTrack.Artist);
+        OpenAlbum(CurrentTrack.Album, CurrentTrack.Artist, CurrentTrack.FilePath, CurrentTrack.MbidRelease);
     }
 
     [RelayCommand]
@@ -1989,6 +2105,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = prev.ArtistName;
         ActiveAlbumName = prev.AlbumName;
         ActiveAlbumArtistName = prev.AlbumArtistName;
+        _activeAlbumArtistHint = prev.AlbumArtistHint;
+        _activeAlbumFilePath = prev.AlbumFilePath;
+        _activeAlbumMbidRelease = prev.AlbumMbidRelease;
+        ActiveAlbumCanOpenArtist = prev.AlbumCanOpenArtist;
         ArtistAlbums.Clear();
         SortColumn = prev.SortColumn;
         SortAscending = prev.SortAscending;
@@ -2022,6 +2142,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
         ActiveAlbumArtistName = string.Empty;
+        _activeAlbumArtistHint = string.Empty;
+        _activeAlbumFilePath = string.Empty;
+        _activeAlbumMbidRelease = string.Empty;
+        ActiveAlbumCanOpenArtist = true;
         ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
@@ -2041,6 +2165,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
         ActiveAlbumArtistName = string.Empty;
+        _activeAlbumArtistHint = string.Empty;
+        _activeAlbumFilePath = string.Empty;
+        _activeAlbumMbidRelease = string.Empty;
+        ActiveAlbumCanOpenArtist = true;
         ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
@@ -2066,6 +2194,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
         ActiveAlbumArtistName = string.Empty;
+        _activeAlbumArtistHint = string.Empty;
+        _activeAlbumFilePath = string.Empty;
+        _activeAlbumMbidRelease = string.Empty;
+        ActiveAlbumCanOpenArtist = true;
         ArtistAlbums.Clear();
         NotifyNavChanged();
         _ = RefreshStatisticsAsync();
@@ -2079,6 +2211,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
         ActiveAlbumArtistName = string.Empty;
+        _activeAlbumArtistHint = string.Empty;
+        _activeAlbumFilePath = string.Empty;
+        _activeAlbumMbidRelease = string.Empty;
+        ActiveAlbumCanOpenArtist = true;
         ArtistAlbums.Clear();
         ConfirmClearLibrary = false;
         NotifyNavChanged();
@@ -2594,6 +2730,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
         ActiveAlbumArtistName = string.Empty;
+        _activeAlbumArtistHint = string.Empty;
+        _activeAlbumFilePath = string.Empty;
+        _activeAlbumMbidRelease = string.Empty;
+        ActiveAlbumCanOpenArtist = true;
         _db.ClearLibrary();
         IndexedDirectory = string.Empty;
         LastIndexedAtRaw = string.Empty;

@@ -166,10 +166,10 @@ public partial class LibraryView : UserControl
 
     private void OnAlbumCardArtistClicked(object? sender, RoutedEventArgs e)
     {
-        e.Handled = true;
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is Control { Tag: AlbumBrowseItem album })
+        if (sender is Control { Tag: AlbumBrowseItem album } && album.CanOpenArtist)
         {
+            e.Handled = true;
             vm.OpenArtist(album.Artist);
         }
     }

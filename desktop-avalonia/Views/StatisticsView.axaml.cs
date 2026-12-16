@@ -41,10 +41,10 @@ public partial class StatisticsView : UserControl
 
     private void OnAlbumStatArtistClicked(object? sender, RoutedEventArgs e)
     {
-        e.Handled = true;
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is Control { Tag: AlbumStatItem item })
+        if (sender is Control { Tag: AlbumStatItem item } && item.CanOpenArtist)
         {
+            e.Handled = true;
             vm.OpenArtist(item.Artist);
         }
     }
@@ -109,7 +109,7 @@ public partial class StatisticsView : UserControl
         if (DataContext is not MainWindowViewModel vm) return;
         if (sender is Control { Tag: PlayEventItem ev })
         {
-            vm.OpenAlbum(ev.Album, ev.Artist);
+            vm.OpenAlbum(ev.Album, ev.Artist, ev.FilePath, ev.MbidRelease);
         }
     }
 

@@ -182,12 +182,18 @@
                       <StackPanel Grid.Column="2" Margin="10,0,10,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Album}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
                         <Button Classes="link-btn"
+                                IsVisible="{Binding CanOpenArtist}"
                                 HorizontalAlignment="Left"
                                 Tag="{Binding}"
                                 Click="OnAlbumStatArtistClicked"
                                 ToolTip.Tip="View artist">
                           <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
                         </Button>
+                        <TextBlock Text="{Binding Artist}"
+                                   IsVisible="{Binding CannotOpenArtist}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextTrimming="CharacterEllipsis" />
                       </StackPanel>
                       <TextBlock Grid.Column="3" Text="{Binding PlayCountLabel}" FontFamily="Monospace" FontSize="12"
                                  FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" VerticalAlignment="Center" />
