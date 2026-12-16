@@ -1879,7 +1879,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _ = RefreshTracksAsync();
     }
 
-    [RelayCommand]
     public void OpenAlbum(string? albumName, string? artistName = null)
     {
         var album = albumName?.Trim() ?? string.Empty;

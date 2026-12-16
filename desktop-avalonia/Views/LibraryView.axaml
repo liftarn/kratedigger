@@ -470,7 +470,7 @@
               BorderThickness="0,0,0,1"
               BorderBrush="{DynamicResource HairlineBrush}"
               Padding="10,12,10,10">
-          <Grid ColumnDefinitions="42,*,180,180,62,64,104,36,64,96">
+          <Grid ColumnDefinitions="42,*,180,180,64,104,36,64,96">
             <TextBlock Grid.Column="0" Text="#" FontSize="11" FontWeight="SemiBold"
                        Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
             <Button Grid.Column="1" Classes="col-header" HorizontalAlignment="Left" Margin="0,0,10,0"
@@ -482,22 +482,19 @@
             <Button Grid.Column="3" Classes="col-header" HorizontalAlignment="Left" Margin="0,0,10,0"
                     Content="{Binding AlbumSortLabel}"
                     Command="{Binding SortByCommand}" CommandParameter="{x:Static models:SortColumn.Album}" />
-            <Button Grid.Column="4" Classes="col-header" HorizontalAlignment="Left" Margin="0,0,8,0"
-                    Content="{Binding FormatSortLabel}"
-                    Command="{Binding SortByCommand}" CommandParameter="{x:Static models:SortColumn.Format}" />
-            <Button Grid.Column="5" Classes="col-header" HorizontalAlignment="Right" Margin="0,0,10,0"
+            <Button Grid.Column="4" Classes="col-header" HorizontalAlignment="Right" Margin="0,0,10,0"
                     Content="{Binding PlaysSortLabel}"
                     Command="{Binding SortByCommand}" CommandParameter="{x:Static models:SortColumn.PlayCount}" />
-            <Button Grid.Column="6" Classes="col-header" HorizontalAlignment="Right" Margin="0,0,10,0"
+            <Button Grid.Column="5" Classes="col-header" HorizontalAlignment="Right" Margin="0,0,10,0"
                     Content="{Binding LastPlayedSortLabel}"
                     Command="{Binding SortByCommand}" CommandParameter="{x:Static models:SortColumn.LastPlayedAt}" />
-            <TextBlock Grid.Column="7" Text="" />
-            <Button Grid.Column="8" Classes="col-header" HorizontalAlignment="Right" Margin="0,0,8,0"
+            <TextBlock Grid.Column="6" Text="" />
+            <Button Grid.Column="7" Classes="col-header" HorizontalAlignment="Right" Margin="0,0,8,0"
                     Command="{Binding SortByCommand}" CommandParameter="{x:Static models:SortColumn.DurationSeconds}"
                     ToolTip.Tip="Sort by duration">
               <PathIcon Width="13" Height="13" Data="M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z" />
             </Button>
-            <TextBlock Grid.Column="9" Text="" />
+            <TextBlock Grid.Column="8" Text="" />
           </Grid>
         </Border>
 
@@ -548,7 +545,7 @@
                     </MenuItem>
                   </ContextMenu>
                 </Border.ContextMenu>
-                <Grid ColumnDefinitions="42,*,180,180,62,64,104,36,64,96">
+                <Grid ColumnDefinitions="42,*,180,180,64,104,36,64,96">
                   <!-- Index / Play Button / Active Indicator -->
                   <Button Grid.Column="0"
                           Classes="icon-btn"
@@ -628,17 +625,8 @@
                                TextTrimming="CharacterEllipsis" />
                   </Button>
 
-                  <!-- Format -->
-                  <TextBlock Grid.Column="4"
-                             Margin="0,0,8,0"
-                             Text="{Binding FormatBadge}"
-                             FontFamily="Monospace"
-                             FontSize="11"
-                             Foreground="{DynamicResource TextMutedBrush}"
-                             VerticalAlignment="Center" />
-
                   <!-- Play Count -->
-                  <TextBlock Grid.Column="5"
+                  <TextBlock Grid.Column="4"
                              Margin="0,0,10,0"
                              Text="{Binding PlayCount}"
                              FontFamily="Monospace"
@@ -648,7 +636,7 @@
                              VerticalAlignment="Center" />
 
                   <!-- Last Played -->
-                  <TextBlock Grid.Column="6"
+                  <TextBlock Grid.Column="5"
                              Margin="0,0,10,0"
                              Text="{Binding FormattedLastPlayed}"
                              ToolTip.Tip="{Binding ExactLastPlayed}"
@@ -659,7 +647,7 @@
                              VerticalAlignment="Center" />
 
                   <!-- Heart Like Button -->
-                  <Button Grid.Column="7"
+                  <Button Grid.Column="6"
                           Classes="icon-btn"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center"
@@ -680,7 +668,7 @@
                   </Button>
 
                   <!-- Duration -->
-                  <TextBlock Grid.Column="8"
+                  <TextBlock Grid.Column="7"
                              Margin="0,0,8,0"
                              Text="{Binding FormattedDuration}"
                              FontFamily="Monospace"
@@ -690,7 +678,7 @@
                              VerticalAlignment="Center" />
 
                   <!-- Track Actions (Add to queue, Add to playlist, Remove) -->
-                  <StackPanel Grid.Column="9"
+                  <StackPanel Grid.Column="8"
                               Orientation="Horizontal"
                               Spacing="2"
                               HorizontalAlignment="Right"

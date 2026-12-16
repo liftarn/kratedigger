@@ -53,12 +53,10 @@
                 <Button Classes="nav-btn"
                         Classes.active="{Binding IsLibraryNavActive}"
                         Command="{Binding SelectLibraryCommand}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*">
                     <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
                               Data="M12,3V13.55C11.41,13.21 10.73,13 10,13A4,4 0 0,0 6,17A4,4 0 0,0 10,21A4,4 0 0,0 14,17V7H18V3H12Z" />
                     <TextBlock Grid.Column="1" Text="Library" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding LibraryCount}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
 
@@ -95,12 +93,10 @@
                         Classes.active="{Binding IsNeverPlayedActive}"
                         Command="{Binding SelectSmartPlaylistCommand}"
                         CommandParameter="{x:Static models:SmartPlaylistType.NeverPlayed}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*">
                     <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
                               Data="M19,9H15V3H9V9H5L12,16L19,9M5,18V20H19V18H5Z" />
                     <TextBlock Grid.Column="1" Text="Never Played" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding NeverPlayedCount}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
 
@@ -108,12 +104,10 @@
                         Classes.active="{Binding IsNewestTracksActive}"
                         Command="{Binding SelectSmartPlaylistCommand}"
                         CommandParameter="{x:Static models:SmartPlaylistType.NewestTracks}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*">
                     <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
                               Data="M19,19H5V8H19M19,3H18V1H16V3H8V1H6V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5A2,2 0 0,0 19,3M12,17H14V14H17V12H14V9H12V12H9V14H12V17Z" />
                     <TextBlock Grid.Column="1" Text="Newest Tracks" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding NewestTracksCount}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
 
@@ -121,12 +115,10 @@
                         Classes.active="{Binding IsForgottenActive}"
                         Command="{Binding SelectSmartPlaylistCommand}"
                         CommandParameter="{x:Static models:SmartPlaylistType.ForgottenTracks}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*">
                     <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
                               Data="M6,2H18V8L14,12L18,16V22H6V16L10,12L6,8V2M16,16.5L12,12.5L8,16.5V20H16V16.5M12,11.5L16,7.5V4H8V7.5L12,11.5Z" />
                     <TextBlock Grid.Column="1" Text="Forgotten Tracks" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding ForgottenCount}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
 
@@ -134,12 +126,10 @@
                         Classes.active="{Binding IsRecentlyPlayedActive}"
                         Command="{Binding SelectSmartPlaylistCommand}"
                         CommandParameter="{x:Static models:SmartPlaylistType.RecentlyPlayed}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*">
                     <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
                               Data="M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3Z" />
                     <TextBlock Grid.Column="1" Text="Recently Played" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding RecentlyPlayedCount}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
 
@@ -147,12 +137,10 @@
                         Classes.active="{Binding IsLovedActive}"
                         Command="{Binding SelectSmartPlaylistCommand}"
                         CommandParameter="{x:Static models:SmartPlaylistType.LovedTracks}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*">
                     <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
                               Data="M12,21.35L10.55,20.03C5.4,15.36 2,12.27 2,8.5C2,5.41 4.42,3 7.5,3C9.24,3 10.91,3.81 12,5.08C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.41 22,8.5C22,12.27 18.6,15.36 13.45,20.03L12,21.35Z" />
                     <TextBlock Grid.Column="1" Text="Loved Tracks" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding LovedCount}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
 
@@ -160,12 +148,10 @@
                         Classes.active="{Binding IsRandomMixActive}"
                         Command="{Binding SelectSmartPlaylistCommand}"
                         CommandParameter="{x:Static models:SmartPlaylistType.RandomMix}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*">
                     <PathIcon Grid.Column="0" Width="15" Height="15" Margin="0,0,10,0"
                               Data="M14.83,13.41L13.42,14.82L16.55,17.95L14.5,20H20V14.5L17.96,16.54L14.83,13.41M14.5,4L16.54,6.04L4,18.59L5.41,20L17.96,7.46L20,9.5V4M10.59,9.17L5.41,4L4,5.41L9.17,10.58L10.59,9.17Z" />
                     <TextBlock Grid.Column="1" Text="Random Mix" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding RandomMixCount}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
               </StackPanel>
@@ -224,7 +210,7 @@
                                 PointerMoved="OnPlaylistRowPointerMoved"
                                 PointerReleased="OnPlaylistRowPointerReleased"
                                 PointerCaptureLost="OnPlaylistRowPointerCaptureLost">
-                          <Grid ColumnDefinitions="Auto,*,Auto">
+                          <Grid ColumnDefinitions="Auto,*">
                             <Ellipse Grid.Column="0"
                                      Width="8" Height="8"
                                      Fill="{Binding DotBrush}"
@@ -235,13 +221,6 @@
                                        FontSize="13"
                                        FontWeight="Medium"
                                        TextTrimming="CharacterEllipsis"
-                                       VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="2"
-                                       Text="{Binding TrackCount}"
-                                       FontFamily="Monospace"
-                                       FontSize="11.5"
-                                       Foreground="{DynamicResource TextMutedBrush}"
-                                       Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                           </Grid>
                         </Border>
