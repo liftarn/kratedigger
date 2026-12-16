@@ -151,6 +151,24 @@
       <Setter Property="Foreground" Value="{DynamicResource ActiveNavFgBrush}" />
     </Style>
 
+    <!-- Draggable Navigation / Queue Row -->
+    <Style Selector="Border.nav-row">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Border.nav-row:pointerover">
+      <Setter Property="Background" Value="{DynamicResource HoverBgBrush}" />
+    </Style>
+    <Style Selector="Border.nav-row.active">
+      <Setter Property="Background" Value="{DynamicResource ActiveNavBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ActiveNavBorderBrush}" />
+    </Style>
+
     <!-- Primary Indigo Pill Button -->
     <Style Selector="Button.pill-primary">
       <Setter Property="Background" Value="#4F46E5" />

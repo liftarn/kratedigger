@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using KrateDigger.Models;
 using KrateDigger.ViewModels;
 
@@ -12,6 +13,9 @@ namespace KrateDigger.Views;
 
 public partial class LibraryView : UserControl
 {
+    private const double DragThresholdPx = 6.0;
+    private Point _pressStartPos;
+    private bool _isTrackDragging;
     private int _dragTrackStartIdx = -1;
     private int _dragTrackTargetIdx = -1;
     private Control? _draggedTrackContainer;
@@ -135,34 +139,48 @@ public partial class LibraryView : UserControl
         }
     }
 
-    private void OnTrackGripPointerPressed(object? sender, PointerPressedEventArgs e)
+    private void OnTrackRowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not Control grip) return;
-        if (!e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed) return;
-        if (!vm.IsUserPlaylistView || !string.IsNullOrWhiteSpace(vm.SearchQuery) || vm.Tracks.Count < 2) return;
+        if (sender is not Control row) return;
+        if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
+        var canReorder = vm.IsUserPlaylistView || vm.ActiveDestinationKind == NavDestinationKind.SmartPlaylist;
+        if (!canReorder || !string.IsNullOrWhiteSpace(vm.SearchQuery) || vm.Tracks.Count < 2) return;
 
-        var startIdx = FindContainerIndex(TracksListBox, grip, vm.Tracks.Count);
+        var startIdx = FindContainerIndex(TracksListBox, row, vm.Tracks.Count);
         if (startIdx < 0) return;
 
+        _pressStartPos = e.GetPosition(TracksListBox);
+        _isTrackDragging = false;
         _dragTrackStartIdx = startIdx;
         _dragTrackTargetIdx = startIdx;
-        _draggedTrackContainer = TracksListBox.ContainerFromIndex(startIdx);
-        if (_draggedTrackContainer is not null)
-        {
-            _draggedTrackContainer.Opacity = 0.45;
-        }
-        e.Pointer.Capture(grip);
-        e.Handled = true;
     }
 
-    private void OnTrackGripPointerMoved(object? sender, PointerEventArgs e)
+    private void OnTracksListPointerMoved(object? sender, PointerEventArgs e)
     {
         if (_dragTrackStartIdx < 0 || DataContext is not MainWindowViewModel vm) return;
         var count = vm.Tracks.Count;
         if (count < 2) return;
 
-        var targetIdx = FindTargetIndex(TracksListBox, e.GetPosition(TracksListBox), count, _dragTrackTargetIdx);
+        var pos = e.GetPosition(TracksListBox);
+        if (!_isTrackDragging)
+        {
+            if (!e.GetCurrentPoint(TracksListBox).Properties.IsLeftButtonPressed)
+            {
+                ResetTrackDragState();
+                return;
+            }
+            if (Math.Abs(pos.Y - _pressStartPos.Y) < DragThresholdPx) return;
+            _isTrackDragging = true;
+            _draggedTrackContainer = TracksListBox.ContainerFromIndex(_dragTrackStartIdx);
+            if (_draggedTrackContainer is not null)
+            {
+                _draggedTrackContainer.Opacity = 0.45;
+            }
+            e.Pointer.Capture(TracksListBox);
+        }
+
+        var targetIdx = FindTargetIndex(TracksListBox, pos, count, _dragTrackTargetIdx);
         if (targetIdx >= 0 && targetIdx != _dragTrackTargetIdx)
         {
             ClearTrackHighlight();
@@ -179,22 +197,29 @@ public partial class LibraryView : UserControl
         e.Handled = true;
     }
 
-    private void OnTrackGripPointerReleased(object? sender, PointerReleasedEventArgs e)
+    private void OnTracksListPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (_dragTrackStartIdx < 0) return;
-        e.Pointer.Capture(null);
+        var wasDragging = _isTrackDragging;
         var fromIdx = _dragTrackStartIdx;
         var toIdx = _dragTrackTargetIdx;
+        if (wasDragging)
+        {
+            e.Pointer.Capture(null);
+        }
         ResetTrackDragState();
 
-        if (DataContext is MainWindowViewModel vm && fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
+        if (wasDragging && DataContext is MainWindowViewModel vm && fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
         {
-            vm.ReorderPlaylistTracks(fromIdx, toIdx);
+            vm.ReorderCurrentViewTracks(fromIdx, toIdx);
         }
-        e.Handled = true;
+        if (wasDragging)
+        {
+            e.Handled = true;
+        }
     }
 
-    private void OnTrackGripPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    private void OnTracksListPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
         ResetTrackDragState();
     }
@@ -216,6 +241,7 @@ public partial class LibraryView : UserControl
             _draggedTrackContainer.Opacity = 1.0;
             _draggedTrackContainer = null;
         }
+        _isTrackDragging = false;
         _dragTrackStartIdx = -1;
         _dragTrackTargetIdx = -1;
     }
@@ -226,11 +252,11 @@ public partial class LibraryView : UserControl
         {
             var container = itemsControl.ContainerFromIndex(i);
             if (container is null) continue;
-            StyledElement? cur = child;
+            Visual? cur = child;
             while (cur is not null)
             {
                 if (ReferenceEquals(cur, container)) return i;
-                cur = cur.Parent;
+                cur = cur.GetVisualParent();
             }
         }
         return -1;

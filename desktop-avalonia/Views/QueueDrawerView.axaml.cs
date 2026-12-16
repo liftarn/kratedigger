@@ -1,7 +1,8 @@
+using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using KrateDigger.Models;
 using KrateDigger.ViewModels;
 
@@ -9,6 +10,10 @@ namespace KrateDigger.Views;
 
 public partial class QueueDrawerView : UserControl
 {
+    private const double DragThresholdPx = 6.0;
+    private Control? _pressedRow;
+    private Point _pressStartPos;
+    private bool _isDragging;
     private int _dragStartIndex = -1;
     private int _dragTargetIndex = -1;
     private Control? _draggedContainer;
@@ -19,43 +24,43 @@ public partial class QueueDrawerView : UserControl
         InitializeComponent();
     }
 
-    private async void OnQueueTrackClicked(object? sender, RoutedEventArgs e)
+    private void OnQueueRowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is Control { Tag: TrackItem track })
-        {
-            await vm.PlayTrackWithQueueAsync(track);
-        }
-    }
+        if (sender is not Control row) return;
+        if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
 
-    private void OnQueueGripPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not Control grip) return;
-        if (!e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed) return;
-        if (vm.UpNextTracks.Count < 2) return;
+        _pressedRow = row;
+        _pressStartPos = e.GetPosition(QueueItemsControl);
+        _isDragging = false;
+        _dragStartIndex = vm.UpNextTracks.Count >= 2
+            ? FindContainerIndex(QueueItemsControl, row, vm.UpNextTracks.Count)
+            : -1;
+        _dragTargetIndex = _dragStartIndex;
 
-        var startIdx = FindContainerIndex(QueueItemsControl, grip, vm.UpNextTracks.Count);
-        if (startIdx < 0) return;
-
-        _dragStartIndex = startIdx;
-        _dragTargetIndex = startIdx;
-        _draggedContainer = QueueItemsControl.ContainerFromIndex(startIdx);
-        if (_draggedContainer is not null)
-        {
-            _draggedContainer.Opacity = 0.45;
-        }
-        e.Pointer.Capture(grip);
+        e.Pointer.Capture(row);
         e.Handled = true;
     }
 
-    private void OnQueueGripPointerMoved(object? sender, PointerEventArgs e)
+    private void OnQueueRowPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (_dragStartIndex < 0 || DataContext is not MainWindowViewModel vm) return;
+        if (_pressedRow is null || _dragStartIndex < 0 || DataContext is not MainWindowViewModel vm) return;
         var count = vm.UpNextTracks.Count;
         if (count < 2) return;
 
-        var targetIdx = FindTargetIndex(QueueItemsControl, e.GetPosition(QueueItemsControl), count, _dragTargetIndex);
+        var pos = e.GetPosition(QueueItemsControl);
+        if (!_isDragging)
+        {
+            if (Math.Abs(pos.Y - _pressStartPos.Y) < DragThresholdPx) return;
+            _isDragging = true;
+            _draggedContainer = QueueItemsControl.ContainerFromIndex(_dragStartIndex);
+            if (_draggedContainer is not null)
+            {
+                _draggedContainer.Opacity = 0.45;
+            }
+        }
+
+        var targetIdx = FindTargetIndex(QueueItemsControl, pos, count, _dragTargetIndex);
         if (targetIdx >= 0 && targetIdx != _dragTargetIndex)
         {
             ClearTargetHighlight();
@@ -72,22 +77,36 @@ public partial class QueueDrawerView : UserControl
         e.Handled = true;
     }
 
-    private void OnQueueGripPointerReleased(object? sender, PointerReleasedEventArgs e)
+    private async void OnQueueRowPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (_dragStartIndex < 0) return;
-        e.Pointer.Capture(null);
+        if (_pressedRow is null) return;
+        var row = _pressedRow;
+        var wasDragging = _isDragging;
         var fromIdx = _dragStartIndex;
         var toIdx = _dragTargetIndex;
+        var releaseInBounds = new Rect(row.Bounds.Size).Contains(e.GetPosition(row));
+
+        e.Pointer.Capture(null);
         ResetDragState();
 
-        if (DataContext is MainWindowViewModel vm && fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
+        if (DataContext is not MainWindowViewModel vm) return;
+
+        if (wasDragging)
         {
-            vm.ReorderQueue(fromIdx, toIdx);
+            if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
+            {
+                vm.ReorderQueue(fromIdx, toIdx);
+            }
         }
+        else if (releaseInBounds && row.Tag is TrackItem track)
+        {
+            await vm.PlayTrackWithQueueAsync(track);
+        }
+
         e.Handled = true;
     }
 
-    private void OnQueueGripPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    private void OnQueueRowPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
         ResetDragState();
     }
@@ -109,6 +128,8 @@ public partial class QueueDrawerView : UserControl
             _draggedContainer.Opacity = 1.0;
             _draggedContainer = null;
         }
+        _pressedRow = null;
+        _isDragging = false;
         _dragStartIndex = -1;
         _dragTargetIndex = -1;
     }
@@ -119,11 +140,11 @@ public partial class QueueDrawerView : UserControl
         {
             var container = itemsControl.ContainerFromIndex(i);
             if (container is null) continue;
-            StyledElement? cur = child;
+            Visual? cur = child;
             while (cur is not null)
             {
                 if (ReferenceEquals(cur, container)) return i;
-                cur = cur.Parent;
+                cur = cur.GetVisualParent();
             }
         }
         return -1;

@@ -1,7 +1,9 @@
+using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using KrateDigger.Models;
 using KrateDigger.ViewModels;
 
@@ -9,6 +11,10 @@ namespace KrateDigger.Views;
 
 public partial class MainWindow : Window
 {
+    private const double DragThresholdPx = 6.0;
+    private Control? _pressedPlaylistRow;
+    private Point _pressPlaylistPos;
+    private bool _isPlaylistDragging;
     private int _dragPlaylistStartIdx = -1;
     private int _dragPlaylistTargetIdx = -1;
     private Control? _draggedPlaylistContainer;
@@ -20,15 +26,6 @@ public partial class MainWindow : Window
         KeyDown += OnWindowKeyDown;
     }
 
-    private void OnPlaylistClicked(object? sender, RoutedEventArgs e)
-    {
-        if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is Control { Tag: PlaylistItem playlist })
-        {
-            vm.SelectPlaylist(playlist);
-        }
-    }
-
     private void OnDeletePlaylistClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
@@ -38,34 +35,43 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnPlaylistGripPointerPressed(object? sender, PointerPressedEventArgs e)
+    private void OnPlaylistRowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not Control grip) return;
-        if (!e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed) return;
-        if (vm.Playlists.Count < 2) return;
+        if (sender is not Control row) return;
+        if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
 
-        var startIdx = FindContainerIndex(PlaylistsItemsControl, grip, vm.Playlists.Count);
-        if (startIdx < 0) return;
+        _pressedPlaylistRow = row;
+        _pressPlaylistPos = e.GetPosition(PlaylistsItemsControl);
+        _isPlaylistDragging = false;
+        _dragPlaylistStartIdx = vm.Playlists.Count >= 2
+            ? FindContainerIndex(PlaylistsItemsControl, row, vm.Playlists.Count)
+            : -1;
+        _dragPlaylistTargetIdx = _dragPlaylistStartIdx;
 
-        _dragPlaylistStartIdx = startIdx;
-        _dragPlaylistTargetIdx = startIdx;
-        _draggedPlaylistContainer = PlaylistsItemsControl.ContainerFromIndex(startIdx);
-        if (_draggedPlaylistContainer is not null)
-        {
-            _draggedPlaylistContainer.Opacity = 0.45;
-        }
-        e.Pointer.Capture(grip);
+        e.Pointer.Capture(row);
         e.Handled = true;
     }
 
-    private void OnPlaylistGripPointerMoved(object? sender, PointerEventArgs e)
+    private void OnPlaylistRowPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (_dragPlaylistStartIdx < 0 || DataContext is not MainWindowViewModel vm) return;
+        if (_pressedPlaylistRow is null || _dragPlaylistStartIdx < 0 || DataContext is not MainWindowViewModel vm) return;
         var count = vm.Playlists.Count;
         if (count < 2) return;
 
-        var targetIdx = FindTargetIndex(PlaylistsItemsControl, e.GetPosition(PlaylistsItemsControl), count, _dragPlaylistTargetIdx);
+        var pos = e.GetPosition(PlaylistsItemsControl);
+        if (!_isPlaylistDragging)
+        {
+            if (Math.Abs(pos.Y - _pressPlaylistPos.Y) < DragThresholdPx) return;
+            _isPlaylistDragging = true;
+            _draggedPlaylistContainer = PlaylistsItemsControl.ContainerFromIndex(_dragPlaylistStartIdx);
+            if (_draggedPlaylistContainer is not null)
+            {
+                _draggedPlaylistContainer.Opacity = 0.45;
+            }
+        }
+
+        var targetIdx = FindTargetIndex(PlaylistsItemsControl, pos, count, _dragPlaylistTargetIdx);
         if (targetIdx >= 0 && targetIdx != _dragPlaylistTargetIdx)
         {
             ClearPlaylistHighlight();
@@ -82,22 +88,36 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void OnPlaylistGripPointerReleased(object? sender, PointerReleasedEventArgs e)
+    private void OnPlaylistRowPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (_dragPlaylistStartIdx < 0) return;
-        e.Pointer.Capture(null);
+        if (_pressedPlaylistRow is null) return;
+        var row = _pressedPlaylistRow;
+        var wasDragging = _isPlaylistDragging;
         var fromIdx = _dragPlaylistStartIdx;
         var toIdx = _dragPlaylistTargetIdx;
+        var releaseInBounds = new Rect(row.Bounds.Size).Contains(e.GetPosition(row));
+
+        e.Pointer.Capture(null);
         ResetPlaylistDragState();
 
-        if (DataContext is MainWindowViewModel vm && fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
+        if (DataContext is not MainWindowViewModel vm) return;
+
+        if (wasDragging)
         {
-            vm.ReorderPlaylists(fromIdx, toIdx);
+            if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
+            {
+                vm.ReorderPlaylists(fromIdx, toIdx);
+            }
         }
+        else if (releaseInBounds && row.Tag is PlaylistItem playlist)
+        {
+            vm.SelectPlaylist(playlist);
+        }
+
         e.Handled = true;
     }
 
-    private void OnPlaylistGripPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    private void OnPlaylistRowPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
         ResetPlaylistDragState();
     }
@@ -119,6 +139,8 @@ public partial class MainWindow : Window
             _draggedPlaylistContainer.Opacity = 1.0;
             _draggedPlaylistContainer = null;
         }
+        _pressedPlaylistRow = null;
+        _isPlaylistDragging = false;
         _dragPlaylistStartIdx = -1;
         _dragPlaylistTargetIdx = -1;
     }
@@ -129,11 +151,11 @@ public partial class MainWindow : Window
         {
             var container = itemsControl.ContainerFromIndex(i);
             if (container is null) continue;
-            StyledElement? cur = child;
+            Visual? cur = child;
             while (cur is not null)
             {
                 if (ReferenceEquals(cur, container)) return i;
-                cur = cur.Parent;
+                cur = cur.GetVisualParent();
             }
         }
         return -1;

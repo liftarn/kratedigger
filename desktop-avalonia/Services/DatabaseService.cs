@@ -167,6 +167,13 @@ public sealed class DatabaseService
                 PRIMARY KEY (playlist_key, track_id)
             );
 
+            CREATE TABLE IF NOT EXISTS smart_playlist_order (
+                playlist_key TEXT NOT NULL,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (playlist_key, track_id)
+            );
+
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -1067,24 +1074,63 @@ public sealed class DatabaseService
                 ORDER BY fs.position ASC
                 LIMIT 4";
         }
+        else if (smartType == SmartPlaylistType.NewestTracks || smartType == SmartPlaylistType.RecentlyPlayed)
+        {
+            var key = smartType == SmartPlaylistType.NewestTracks ? "newest_tracks" : "recently_played";
+            var innerWhere = smartType == SmartPlaylistType.NewestTracks
+                ? "missing = 0 AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')"
+                : "missing = 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')";
+            var innerOrder = smartType == SmartPlaylistType.NewestTracks ? "indexed_at DESC, id DESC" : "last_played_at DESC";
+            var outerWhere = "t.cover_art IS NOT NULL AND length(t.cover_art) > 0";
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                outerWhere += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+            var fallbackOrder = smartType == SmartPlaylistType.NewestTracks ? "t.indexed_at DESC, t.id DESC" : "t.last_played_at DESC";
+            cmd.Parameters.AddWithValue("$skey", key);
+            cmd.CommandText = $@"
+                SELECT t.cover_art
+                FROM (
+                    SELECT *
+                    FROM tracks
+                    WHERE {innerWhere}
+                    ORDER BY {innerOrder}
+                    LIMIT 20
+                ) t
+                LEFT JOIN smart_playlist_order spo ON spo.playlist_key = $skey AND spo.track_id = t.id
+                WHERE {outerWhere}
+                ORDER BY CASE WHEN spo.position IS NOT NULL THEN 0 ELSE 1 END ASC, spo.position ASC, {fallbackOrder}
+                LIMIT 4";
+        }
+        else if (smartType == SmartPlaylistType.LovedTracks)
+        {
+            var whereClause = "t.missing = 0 AND t.is_liked = 1 AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved') AND t.cover_art IS NOT NULL AND length(t.cover_art) > 0";
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                whereClause += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+            cmd.CommandText = $@"
+                SELECT t.cover_art
+                FROM tracks t
+                LEFT JOIN smart_playlist_order spo ON spo.playlist_key = 'loved' AND spo.track_id = t.id
+                WHERE {whereClause}
+                ORDER BY CASE WHEN spo.position IS NOT NULL THEN 0 ELSE 1 END ASC, spo.position ASC, COALESCE(t.last_played_at, t.indexed_at) DESC, t.title COLLATE NOCASE ASC
+                LIMIT 4";
+        }
         else
         {
             var whereClause = smartType switch
             {
-                SmartPlaylistType.NewestTracks => "missing = 0 AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')",
                 SmartPlaylistType.ForgottenTracks => "missing = 0 AND play_count > 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'forgotten')",
-                SmartPlaylistType.RecentlyPlayed => "missing = 0 AND last_played_at IS NOT NULL AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')",
-                SmartPlaylistType.LovedTracks => "missing = 0 AND is_liked = 1 AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved')",
                 _ => "missing = 0"
             };
             whereClause += " AND cover_art IS NOT NULL AND length(cover_art) > 0";
 
             var orderClause = smartType switch
             {
-                SmartPlaylistType.NewestTracks => "indexed_at DESC, id DESC",
                 SmartPlaylistType.ForgottenTracks => "last_played_at ASC, play_count ASC",
-                SmartPlaylistType.RecentlyPlayed => "last_played_at DESC",
-                SmartPlaylistType.LovedTracks => "COALESCE(last_played_at, indexed_at) DESC, title COLLATE NOCASE ASC",
                 _ => "artist COLLATE NOCASE ASC, album COLLATE NOCASE ASC, COALESCE(track_number, 9999) ASC, title COLLATE NOCASE ASC"
             };
 
@@ -1280,16 +1326,16 @@ public sealed class DatabaseService
             var ntWhere = "1 = 1";
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
-                ntWhere = "(title LIKE $q OR artist LIKE $q OR album LIKE $q)";
+                ntWhere = "(t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
                 cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
             }
 
-            var ntOrder = ResolveOrderBy(sortColumn, sortAsc, "indexed_at DESC, id DESC");
+            var ntOrder = ResolveOrderBy(sortColumn, sortAsc, "CASE WHEN spo.position IS NOT NULL THEN 0 ELSE 1 END ASC, spo.position ASC, t.indexed_at DESC, t.id DESC");
             cmd.CommandText = $@"
-                SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
-                       track_number, duration_sec, format, sample_rate, bit_depth, COALESCE(length(cover_art), 0),
-                       is_liked, play_count, last_played_at, missing,
-                       mbid_recording, mbid_release, mbid_artist, COALESCE(needs_enrichment, 0)
+                SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
+                       t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, COALESCE(length(t.cover_art), 0),
+                       t.is_liked, t.play_count, t.last_played_at, t.missing,
+                       t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
                 FROM (
                     SELECT *
                     FROM tracks
@@ -1297,7 +1343,8 @@ public sealed class DatabaseService
                       AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')
                     ORDER BY indexed_at DESC, id DESC
                     LIMIT 20
-                )
+                ) t
+                LEFT JOIN smart_playlist_order spo ON spo.playlist_key = 'newest_tracks' AND spo.track_id = t.id
                 WHERE {ntWhere}
                 ORDER BY {ntOrder}";
 
@@ -1315,16 +1362,16 @@ public sealed class DatabaseService
             var rpWhere = "1 = 1";
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
-                rpWhere = "(title LIKE $q OR artist LIKE $q OR album LIKE $q)";
+                rpWhere = "(t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
                 cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
             }
 
-            var rpOrder = ResolveOrderBy(sortColumn, sortAsc, "last_played_at DESC");
+            var rpOrder = ResolveOrderBy(sortColumn, sortAsc, "CASE WHEN spo.position IS NOT NULL THEN 0 ELSE 1 END ASC, spo.position ASC, t.last_played_at DESC");
             cmd.CommandText = $@"
-                SELECT id, file_path, file_name, file_mtime_ticks, file_size, title, artist, album,
-                       track_number, duration_sec, format, sample_rate, bit_depth, COALESCE(length(cover_art), 0),
-                       is_liked, play_count, last_played_at, missing,
-                       mbid_recording, mbid_release, mbid_artist, COALESCE(needs_enrichment, 0)
+                SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
+                       t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, COALESCE(length(t.cover_art), 0),
+                       t.is_liked, t.play_count, t.last_played_at, t.missing,
+                       t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
                 FROM (
                     SELECT *
                     FROM tracks
@@ -1333,7 +1380,8 @@ public sealed class DatabaseService
                       AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')
                     ORDER BY last_played_at DESC
                     LIMIT 20
-                )
+                ) t
+                LEFT JOIN smart_playlist_order spo ON spo.playlist_key = 'recently_played' AND spo.track_id = t.id
                 WHERE {rpWhere}
                 ORDER BY {rpOrder}";
 
@@ -1344,6 +1392,35 @@ public sealed class DatabaseService
                 rpList.Add(ReadTrackRow(rpr, hasInlineCoverBlob: false));
             }
             return rpList;
+        }
+
+        if (playlistType == SmartPlaylistType.LovedTracks)
+        {
+            var ltWhere = "t.missing = 0 AND t.is_liked = 1 AND t.id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'loved')";
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                ltWhere += " AND (t.title LIKE $q OR t.artist LIKE $q OR t.album LIKE $q)";
+                cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
+            }
+
+            var ltOrder = ResolveOrderBy(sortColumn, sortAsc, "CASE WHEN spo.position IS NOT NULL THEN 0 ELSE 1 END ASC, spo.position ASC, COALESCE(t.last_played_at, t.indexed_at) DESC, t.title COLLATE NOCASE ASC");
+            cmd.CommandText = $@"
+                SELECT t.id, t.file_path, t.file_name, t.file_mtime_ticks, t.file_size, t.title, t.artist, t.album,
+                       t.track_number, t.duration_sec, t.format, t.sample_rate, t.bit_depth, COALESCE(length(t.cover_art), 0),
+                       t.is_liked, t.play_count, t.last_played_at, t.missing,
+                       t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
+                FROM tracks t
+                LEFT JOIN smart_playlist_order spo ON spo.playlist_key = 'loved' AND spo.track_id = t.id
+                WHERE {ltWhere}
+                ORDER BY {ltOrder}";
+
+            var ltList = new List<TrackItem>();
+            using var ltr = cmd.ExecuteReader();
+            while (ltr.Read())
+            {
+                ltList.Add(ReadTrackRow(ltr, hasInlineCoverBlob: false));
+            }
+            return ltList;
         }
 
         var whereClause = playlistType switch
@@ -1608,6 +1685,113 @@ public sealed class DatabaseService
         tx.Commit();
     }
 
+    public void ReorderSmartPlaylistTracks(SmartPlaylistType smartType, IReadOnlyList<long> trackIds)
+    {
+        var seen = new HashSet<long>();
+        var orderedIds = new List<long>(trackIds.Count);
+        foreach (var id in trackIds)
+        {
+            if (id > 0 && seen.Add(id))
+            {
+                orderedIds.Add(id);
+            }
+        }
+        if (orderedIds.Count == 0) return;
+
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        if (smartType == SmartPlaylistType.NeverPlayed ||
+            smartType == SmartPlaylistType.RandomMix ||
+            smartType == SmartPlaylistType.ForgottenTracks)
+        {
+            var table = smartType switch
+            {
+                SmartPlaylistType.NeverPlayed => "never_played_selection",
+                SmartPlaylistType.RandomMix => "random_mix_selection",
+                _ => "forgotten_selection"
+            };
+
+            using (var existingCmd = conn.CreateCommand())
+            {
+                existingCmd.Transaction = tx;
+                existingCmd.CommandText = $"SELECT track_id FROM {table} ORDER BY position ASC";
+                using var r = existingCmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var tid = r.GetInt64(0);
+                    if (seen.Add(tid))
+                    {
+                        orderedIds.Add(tid);
+                    }
+                }
+            }
+
+            using var updateCmd = conn.CreateCommand();
+            updateCmd.Transaction = tx;
+            updateCmd.CommandText = $"UPDATE {table} SET position = $pos WHERE track_id = $tid";
+            var posParam = updateCmd.Parameters.Add("$pos", SqliteType.Integer);
+            var tidParam = updateCmd.Parameters.Add("$tid", SqliteType.Integer);
+            for (var i = 0; i < orderedIds.Count; i++)
+            {
+                posParam.Value = i;
+                tidParam.Value = orderedIds[i];
+                updateCmd.ExecuteNonQuery();
+            }
+        }
+        else
+        {
+            var key = smartType switch
+            {
+                SmartPlaylistType.NewestTracks => "newest_tracks",
+                SmartPlaylistType.RecentlyPlayed => "recently_played",
+                SmartPlaylistType.LovedTracks => "loved",
+                _ => string.Empty
+            };
+            if (string.IsNullOrEmpty(key)) return;
+
+            using (var existingCmd = conn.CreateCommand())
+            {
+                existingCmd.Transaction = tx;
+                existingCmd.CommandText = "SELECT track_id FROM smart_playlist_order WHERE playlist_key = $key ORDER BY position ASC";
+                existingCmd.Parameters.AddWithValue("$key", key);
+                using var r = existingCmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var tid = r.GetInt64(0);
+                    if (seen.Add(tid))
+                    {
+                        orderedIds.Add(tid);
+                    }
+                }
+            }
+
+            using (var delCmd = conn.CreateCommand())
+            {
+                delCmd.Transaction = tx;
+                delCmd.CommandText = "DELETE FROM smart_playlist_order WHERE playlist_key = $key";
+                delCmd.Parameters.AddWithValue("$key", key);
+                delCmd.ExecuteNonQuery();
+            }
+
+            using var insCmd = conn.CreateCommand();
+            insCmd.Transaction = tx;
+            insCmd.CommandText = "INSERT INTO smart_playlist_order (playlist_key, track_id, position) VALUES ($key, $tid, $pos)";
+            var keyParam = insCmd.Parameters.Add("$key", SqliteType.Text);
+            var tidParam = insCmd.Parameters.Add("$tid", SqliteType.Integer);
+            var posParam = insCmd.Parameters.Add("$pos", SqliteType.Integer);
+            keyParam.Value = key;
+            for (var i = 0; i < orderedIds.Count; i++)
+            {
+                tidParam.Value = orderedIds[i];
+                posParam.Value = i;
+                insCmd.ExecuteNonQuery();
+            }
+        }
+
+        tx.Commit();
+    }
+
     public void RemoveTrackFromSmartPlaylist(SmartPlaylistType smartType, long trackId)
     {
         var key = smartType switch
@@ -1676,6 +1860,15 @@ public sealed class DatabaseService
         else
         {
             InsertSmartTempExclusion(conn, tx, key, trackId, now);
+        }
+
+        using (var delOrder = conn.CreateCommand())
+        {
+            delOrder.Transaction = tx;
+            delOrder.CommandText = "DELETE FROM smart_playlist_order WHERE playlist_key = $key AND track_id = $id";
+            delOrder.Parameters.AddWithValue("$key", key);
+            delOrder.Parameters.AddWithValue("$id", trackId);
+            delOrder.ExecuteNonQuery();
         }
 
         tx.Commit();
@@ -1786,6 +1979,7 @@ public sealed class DatabaseService
             DELETE FROM forgotten_selection;
             DELETE FROM random_mix_selection;
             DELETE FROM smart_temp_exclusions;
+            DELETE FROM smart_playlist_order;
             DELETE FROM playlist_tracks;
             DELETE FROM play_events;
             DELETE FROM tracks;

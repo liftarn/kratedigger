@@ -856,7 +856,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     reused.IsCurrentlyPlaying = reused.IsCurrent && IsPlaying;
                     reused.IsInUserPlaylist = inUserPlaylist;
                     reused.CanRemoveFromCurrentList = canRemove;
-                    reused.CanReorderTrack = inUserPlaylist && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
+                    reused.CanReorderTrack = canRemove && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
                     targetList.Add(reused);
                 }
                 else
@@ -866,7 +866,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     row.IsCurrentlyPlaying = row.IsCurrent && IsPlaying;
                     row.IsInUserPlaylist = inUserPlaylist;
                     row.CanRemoveFromCurrentList = canRemove;
-                    row.CanReorderTrack = inUserPlaylist && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
+                    row.CanReorderTrack = canRemove && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
                     if (row.IsCurrent && CurrentTrack is not null)
                     {
                         CurrentTrack.MbidRecording ??= row.MbidRecording;
@@ -965,7 +965,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 t.IsCurrentlyPlaying = t.IsCurrent && IsPlaying;
                 t.IsInUserPlaylist = inUserPlaylist;
                 t.CanRemoveFromCurrentList = canRemove;
-                t.CanReorderTrack = inUserPlaylist && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
+                t.CanReorderTrack = canRemove && string.IsNullOrWhiteSpace(SearchQuery) && rows.Count > 1;
             }
             Tracks.ReplaceAll(rows);
         }
@@ -1535,9 +1535,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _db.ReorderPlaylists(ids);
     }
 
-    public void ReorderPlaylistTracks(int fromIndex, int toIndex)
+    public void ReorderPlaylistTracks(int fromIndex, int toIndex) => ReorderCurrentViewTracks(fromIndex, toIndex);
+
+    public void ReorderCurrentViewTracks(int fromIndex, int toIndex)
     {
-        if (!IsUserPlaylistView || ActivePlaylist is null) return;
+        var isUser = IsUserPlaylistView && ActivePlaylist is not null;
+        var isSmart = ActiveDestinationKind == NavDestinationKind.SmartPlaylist;
+        if (!isUser && !isSmart) return;
         if (!string.IsNullOrWhiteSpace(SearchQuery)) return;
         if (fromIndex == toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= Tracks.Count || toIndex >= Tracks.Count)
         {
@@ -1560,7 +1564,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(LastPlayedSortLabel));
         }
         var ids = Tracks.Select(t => t.Id).ToList();
-        _db.ReorderPlaylistTracks(ActivePlaylist.Id, ids);
+        if (isUser)
+        {
+            _db.ReorderPlaylistTracks(ActivePlaylist!.Id, ids);
+        }
+        else
+        {
+            _db.ReorderSmartPlaylistTracks(ActiveSmartPlaylist, ids);
+        }
+        UpdateHeaderMeta();
     }
 
     [RelayCommand]
