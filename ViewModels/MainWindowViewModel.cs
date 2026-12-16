@@ -53,6 +53,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isRefreshingBackground;
     private long _lastBackgroundRefreshTick;
     private int _headerCoverVersion;
+    private string? _activeHeaderCoverKey;
+    private long _tracksLoadSeq;
+    private long _statsLoadSeq;
     private CancellationTokenSource? _toastCts;
     private CancellationTokenSource? _enrichmentCts;
     private CancellationTokenSource? _scanCts;
@@ -148,6 +151,20 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _sortAscending = true;
     [ObservableProperty] private TrackItem? _selectedTrack;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowLoadingState))]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyState))]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyNoFolder))]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyNoMatches))]
+    [NotifyPropertyChangedFor(nameof(ShowInlineToolbarSpinner))]
+    private bool _isLoadingLibraryContent;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowInlineToolbarSpinner))]
+    private bool _isRefreshingLibraryContent;
+
+    [ObservableProperty] private string _loadingLibraryMessage = "Loading...";
+
     // Directory & Scanning
     [ObservableProperty] private string _indexedDirectory = string.Empty;
     [ObservableProperty] private string _lastIndexedAtRaw = string.Empty;
@@ -180,6 +197,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     // Statistics
     [ObservableProperty] private StatsPeriod _selectedStatsPeriod = StatsPeriod.Total;
+    [ObservableProperty] private bool _isLoadingStats;
     [ObservableProperty] private int _statsTotalTracks;
     [ObservableProperty] private int _statsTotalPlays;
     [ObservableProperty] private string _statsTotalListeningLabel = "0 min";
@@ -213,7 +231,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public BatchObservableCollection<TrackItem> Tracks { get; } = [];
     public BatchObservableCollection<ArtistBrowseItem> LibraryArtists { get; } = [];
     public BatchObservableCollection<AlbumBrowseItem> LibraryAlbums { get; } = [];
-    public ObservableCollection<AlbumBrowseItem> ArtistAlbums { get; } = [];
+    public BatchObservableCollection<AlbumBrowseItem> ArtistAlbums { get; } = [];
     public ObservableCollection<PlaylistItem> Playlists { get; } = [];
     public ObservableCollection<TrackItem> UpNextTracks { get; } = [];
     public ObservableCollection<ArtistStatItem> TopArtists { get; } = [];
@@ -304,7 +322,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     // Library State Booleans
     public bool HasTracks => Tracks.Count > 0;
     public bool HasCurrentTabContent => ShowArtistsGrid ? HasLibraryArtists : ShowAlbumsGrid ? HasLibraryAlbums : HasTracks;
-    public bool ShowEmptyState => !HasCurrentTabContent;
+    public bool ShowLoadingState => IsLoadingLibraryContent && !HasCurrentTabContent;
+    public bool ShowInlineToolbarSpinner => IsRefreshingLibraryContent && !ShowLoadingState;
+    public bool ShowEmptyState => !HasCurrentTabContent && !IsLoadingLibraryContent;
     public bool HasMoreLibraryTracks => ShowLibraryFooter && Tracks.Count < _totalLibraryMatchingCount;
     public string LibraryFooterSummary =>
         ShowLibraryFooter && _totalLibraryMatchingCount > 0
@@ -313,8 +333,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public string LoadMoreLibraryButtonLabel =>
         $"Load {Math.Min(LibraryPageSize, Math.Max(0, _totalLibraryMatchingCount - Tracks.Count)):N0} more";
     public bool HasIndexedDirectory => !string.IsNullOrWhiteSpace(IndexedDirectory);
-    public bool ShowEmptyNoFolder => !HasCurrentTabContent && !HasIndexedDirectory;
-    public bool ShowEmptyNoMatches => !HasCurrentTabContent && HasIndexedDirectory && !IsScanning;
+    public bool ShowEmptyNoFolder => !HasCurrentTabContent && !IsLoadingLibraryContent && !HasIndexedDirectory;
+    public bool ShowEmptyNoMatches => !HasCurrentTabContent && !IsLoadingLibraryContent && HasIndexedDirectory && !IsScanning;
     public string EmptyStateTitle => ShowArtistsGrid
         ? "No matching artists in your library"
         : ShowAlbumsGrid
@@ -853,6 +873,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             string.Equals(ActiveArtistName, artistName, StringComparison.Ordinal) &&
             string.Equals(ActiveAlbumName, albumName, StringComparison.Ordinal))
         {
+            _activeHeaderCoverKey = null;
+            IsLoadingLibraryContent = false;
+            IsRefreshingLibraryContent = false;
             if (data.artists is not null)
             {
                 ApplyLibraryArtists(data.artists);
@@ -986,6 +1009,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                     string.Equals(ActiveArtistName, artistName, StringComparison.Ordinal) &&
                     string.Equals(ActiveAlbumName, albumName, StringComparison.Ordinal))
                 {
+                    _activeHeaderCoverKey = null;
+                    IsLoadingLibraryContent = false;
+                    IsRefreshingLibraryContent = false;
                     if (data.artists is not null)
                     {
                         ApplyLibraryArtists(data.artists);
@@ -1023,11 +1049,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public async Task RefreshTracksAsync(bool incremental = false)
     {
+        var seq = Interlocked.Increment(ref _tracksLoadSeq);
         _tracksLoadCts?.Cancel();
         _tracksLoadCts?.Dispose();
         var cts = new CancellationTokenSource();
         _tracksLoadCts = cts;
         var token = cts.Token;
+        IsRefreshingLibraryContent = true;
 
         var dest = ActiveDestinationKind;
         var smart = ActiveSmartPlaylist;
@@ -1104,7 +1132,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 return (rows, albumResult, artists, albums, artistAlbums, summary);
             }, token);
 
-            if (token.IsCancellationRequested || _disposed) return;
+            if (token.IsCancellationRequested || _disposed || seq != Interlocked.Read(ref _tracksLoadSeq)) return;
+
+            IsLoadingLibraryContent = false;
+            IsRefreshingLibraryContent = false;
 
             if (data.artists is not null)
             {
@@ -1137,6 +1168,35 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             // Superseded by newer navigation, search, or sort action
         }
+        finally
+        {
+            if (seq == Interlocked.Read(ref _tracksLoadSeq) && !_disposed)
+            {
+                IsLoadingLibraryContent = false;
+                IsRefreshingLibraryContent = false;
+                NotifyContentVisibilityChanged();
+            }
+        }
+    }
+
+    private void BeginNavigationLoad(string loadingMessage)
+    {
+        Interlocked.Increment(ref _tracksLoadSeq);
+        _tracksLoadCts?.Cancel();
+        Tracks.Clear();
+        ArtistAlbums.Clear();
+        LibraryArtists.Clear();
+        LibraryAlbums.Clear();
+        _totalLibraryMatchingCount = 0;
+        _totalLibraryMatchingDuration = 0;
+        _libraryMatchingFormats = string.Empty;
+        _activeHeaderCoverKey = null;
+        HeaderCover1 = HeaderCover2 = HeaderCover3 = HeaderCover4 = null;
+        HeaderCoverCount = 0;
+        LoadingLibraryMessage = loadingMessage;
+        IsLoadingLibraryContent = true;
+        IsRefreshingLibraryContent = true;
+        NotifyContentVisibilityChanged();
     }
 
     private void ApplyLibraryArtists(List<ArtistBrowseItem> rows)
@@ -1163,12 +1223,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void ApplyArtistAlbums(List<AlbumBrowseItem> rows)
     {
-        ArtistAlbums.Clear();
         foreach (var album in rows)
         {
             album.CoverArtLoader = _coverLoader;
-            ArtistAlbums.Add(album);
         }
+        ArtistAlbums.ReplaceAll(rows);
         OnPropertyChanged(nameof(HasArtistAlbums));
     }
 
@@ -1179,6 +1238,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasLibraryAlbums));
         OnPropertyChanged(nameof(HasArtistAlbums));
         OnPropertyChanged(nameof(HasCurrentTabContent));
+        OnPropertyChanged(nameof(ShowLoadingState));
+        OnPropertyChanged(nameof(ShowInlineToolbarSpinner));
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(ShowEmptyNoFolder));
         OnPropertyChanged(nameof(ShowEmptyNoMatches));
@@ -1446,9 +1507,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         // Compute header cover collage asynchronously (Library always displays Crate icon)
-        var version = ++_headerCoverVersion;
         if (ActiveDestinationKind == NavDestinationKind.Library)
         {
+            _activeHeaderCoverKey = null;
             HeaderCover1 = HeaderCover2 = HeaderCover3 = HeaderCover4 = null;
             HeaderCoverCount = 0;
         }
@@ -1464,33 +1525,39 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             var albumArg = dest == NavDestinationKind.Album ? ActiveAlbumName : null;
             var albumFileArg = dest == NavDestinationKind.Album ? _activeAlbumFilePath : null;
             var albumMbidArg = dest == NavDestinationKind.Album ? _activeAlbumMbidRelease : null;
+            var coverKey = $"{dest}|{smart}|{playlistId}|{artistArg}|{albumArg}|{albumFileArg}|{albumMbidArg}|{search}";
 
-            _ = Task.Run(() =>
+            if (!string.Equals(_activeHeaderCoverKey, coverKey, StringComparison.Ordinal))
             {
-                var rawCovers = _db.GetPlaylistHeaderCovers(
-                    dest, smart, playlistId, search, preserveId, preserveRandomMixId, artistArg, albumArg, albumFileArg, albumMbidArg);
-                var decoded = new List<Bitmap>(4);
-                foreach (var bytes in rawCovers)
+                _activeHeaderCoverKey = coverKey;
+                var version = ++_headerCoverVersion;
+                _ = Task.Run(() =>
                 {
-                    var bmp = FormatHelpers.DecodeBitmap(bytes, 240);
-                    if (bmp is not null) decoded.Add(bmp);
-                }
+                    var rawCovers = _db.GetPlaylistHeaderCovers(
+                        dest, smart, playlistId, search, preserveId, preserveRandomMixId, artistArg, albumArg, albumFileArg, albumMbidArg);
+                    var decoded = new List<Bitmap>(4);
+                    foreach (var bytes in rawCovers)
+                    {
+                        var bmp = FormatHelpers.DecodeBitmap(bytes, 240);
+                        if (bmp is not null) decoded.Add(bmp);
+                    }
 
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_disposed || version != _headerCoverVersion) return;
-                    HeaderCoverCount = decoded.Count;
-                    HeaderCover1 = decoded.ElementAtOrDefault(0);
-                    HeaderCover2 = decoded.ElementAtOrDefault(1);
-                    HeaderCover3 = decoded.ElementAtOrDefault(2);
-                    HeaderCover4 = decoded.ElementAtOrDefault(3);
-                    OnPropertyChanged(nameof(ShowCrateHeader));
-                    OnPropertyChanged(nameof(IsOneCover));
-                    OnPropertyChanged(nameof(IsTwoCovers));
-                    OnPropertyChanged(nameof(IsThreeCovers));
-                    OnPropertyChanged(nameof(IsFourCovers));
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_disposed || version != _headerCoverVersion) return;
+                        HeaderCoverCount = decoded.Count;
+                        HeaderCover1 = decoded.ElementAtOrDefault(0);
+                        HeaderCover2 = decoded.ElementAtOrDefault(1);
+                        HeaderCover3 = decoded.ElementAtOrDefault(2);
+                        HeaderCover4 = decoded.ElementAtOrDefault(3);
+                        OnPropertyChanged(nameof(ShowCrateHeader));
+                        OnPropertyChanged(nameof(IsOneCover));
+                        OnPropertyChanged(nameof(IsTwoCovers));
+                        OnPropertyChanged(nameof(IsThreeCovers));
+                        OnPropertyChanged(nameof(IsFourCovers));
+                    });
                 });
-            });
+            }
         }
 
         // Unboxed metadata strip (Library / Artist / Album views)
@@ -1500,7 +1567,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             folderLabel = $"Folder: {IndexedDirectory}";
         }
 
-        if (ActiveDestinationKind == NavDestinationKind.Library && ActiveLibraryTab == LibraryBrowseTab.Artists)
+        if (ShowLoadingState)
+        {
+            LibraryMetadataSummary = LoadingLibraryMessage;
+        }
+        else if (ActiveDestinationKind == NavDestinationKind.Library && ActiveLibraryTab == LibraryBrowseTab.Artists)
         {
             var artistWord = LibraryArtists.Count == 1 ? "artist" : "artists";
             LibraryMetadataSummary = $"{folderLabel}  ·  {LibraryArtists.Count:N0} {artistWord}";
@@ -1581,12 +1652,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private async Task RefreshStatisticsAsync()
     {
+        var seq = Interlocked.Increment(ref _statsLoadSeq);
         _statsLoadCts?.Cancel();
         _statsLoadCts?.Dispose();
         var cts = new CancellationTokenSource();
         _statsLoadCts = cts;
         var token = cts.Token;
         var period = SelectedStatsPeriod;
+        IsLoadingStats = true;
 
         try
         {
@@ -1601,7 +1674,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 return summary;
             }, token);
 
-            if (token.IsCancellationRequested || _disposed) return;
+            if (token.IsCancellationRequested || _disposed || seq != Interlocked.Read(ref _statsLoadSeq)) return;
 
             StatsTotalTracks = stats.TotalTracks;
             StatsTotalPlays = stats.TotalPlays;
@@ -1639,6 +1712,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException)
         {
             // Superseded by newer period or view selection
+        }
+        finally
+        {
+            if (seq == Interlocked.Read(ref _statsLoadSeq) && !_disposed)
+            {
+                IsLoadingStats = false;
+            }
         }
     }
 
@@ -1903,6 +1983,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void SelectLibrary()
     {
+        var switchingView = !IsLibraryRoot;
         _navBackStack.Clear();
         _libraryLimit = LibraryPageSize;
         ActiveDestinationKind = NavDestinationKind.Library;
@@ -1915,11 +1996,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _activeAlbumFilePath = string.Empty;
         _activeAlbumMbidRelease = string.Empty;
         ActiveAlbumCanOpenArtist = true;
-        ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifySortLabelsChanged();
         NotifyNavChanged();
+        if (switchingView)
+        {
+            BeginNavigationLoad("Loading library...");
+        }
         UpdateHeaderMeta();
         _ = RefreshTracksAsync();
     }
@@ -1936,6 +2020,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             SortAscending = true;
             NotifySortLabelsChanged();
             NotifyNavChanged();
+            var label = tab switch
+            {
+                LibraryBrowseTab.Artists => "Loading artists...",
+                LibraryBrowseTab.Albums => "Loading albums...",
+                _ => "Loading tracks..."
+            };
+            BeginNavigationLoad(label);
             UpdateHeaderMeta();
             _ = RefreshTracksAsync();
         }
@@ -1964,11 +2055,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _activeAlbumFilePath = string.Empty;
         _activeAlbumMbidRelease = string.Empty;
         ActiveAlbumCanOpenArtist = true;
-        ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifySortLabelsChanged();
         NotifyNavChanged();
+        BeginNavigationLoad($"Loading {artist}...");
         UpdateHeaderMeta();
         _ = RefreshTracksAsync();
     }
@@ -2014,11 +2105,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _activeAlbumMbidRelease = mbidRelease;
         ActiveAlbumArtistName = presetDisplayArtist?.Trim() ?? string.Empty;
         ActiveAlbumCanOpenArtist = canOpenArtistHint ?? true;
-        ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifySortLabelsChanged();
         NotifyNavChanged();
+        BeginNavigationLoad($"Loading {album}...");
         UpdateHeaderMeta();
         _ = RefreshTracksAsync();
     }
@@ -2109,7 +2200,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _activeAlbumFilePath = prev.AlbumFilePath;
         _activeAlbumMbidRelease = prev.AlbumMbidRelease;
         ActiveAlbumCanOpenArtist = prev.AlbumCanOpenArtist;
-        ArtistAlbums.Clear();
         SortColumn = prev.SortColumn;
         SortAscending = prev.SortAscending;
         NotifySortLabelsChanged();
@@ -2117,15 +2207,32 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (ActiveDestinationKind == NavDestinationKind.Statistics)
         {
+            Interlocked.Increment(ref _tracksLoadSeq);
+            _tracksLoadCts?.Cancel();
+            IsLoadingLibraryContent = false;
+            IsRefreshingLibraryContent = false;
             _ = RefreshStatisticsAsync();
         }
         else if (ActiveDestinationKind == NavDestinationKind.Settings)
         {
+            Interlocked.Increment(ref _tracksLoadSeq);
+            _tracksLoadCts?.Cancel();
+            IsLoadingLibraryContent = false;
+            IsRefreshingLibraryContent = false;
             ConfirmClearLibrary = false;
             RefreshScrobbleQueue();
         }
         else
         {
+            var label = ActiveDestinationKind switch
+            {
+                NavDestinationKind.Artist => $"Loading {ActiveArtistName}...",
+                NavDestinationKind.Album => $"Loading {ActiveAlbumName}...",
+                NavDestinationKind.Library when ActiveLibraryTab == LibraryBrowseTab.Artists => "Loading artists...",
+                NavDestinationKind.Library when ActiveLibraryTab == LibraryBrowseTab.Albums => "Loading albums...",
+                _ => "Loading tracks..."
+            };
+            BeginNavigationLoad(label);
             UpdateHeaderMeta();
             _ = RefreshTracksAsync();
         }
@@ -2134,6 +2241,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void SelectSmartPlaylist(SmartPlaylistType kind)
     {
+        var switchingView = ActiveDestinationKind != NavDestinationKind.SmartPlaylist || ActiveSmartPlaylist != kind;
         _navBackStack.Clear();
         _libraryLimit = LibraryPageSize;
         ActiveDestinationKind = NavDestinationKind.SmartPlaylist;
@@ -2146,11 +2254,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _activeAlbumFilePath = string.Empty;
         _activeAlbumMbidRelease = string.Empty;
         ActiveAlbumCanOpenArtist = true;
-        ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifySortLabelsChanged();
         NotifyNavChanged();
+        if (switchingView)
+        {
+            BeginNavigationLoad("Loading playlist...");
+        }
         UpdateHeaderMeta();
         _ = RefreshTracksAsync();
     }
@@ -2158,6 +2269,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void SelectPlaylist(PlaylistItem playlist)
     {
+        var switchingView = ActiveDestinationKind != NavDestinationKind.UserPlaylist || ActivePlaylist?.Id != playlist.Id;
         _navBackStack.Clear();
         _libraryLimit = LibraryPageSize;
         ActiveDestinationKind = NavDestinationKind.UserPlaylist;
@@ -2169,11 +2281,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _activeAlbumFilePath = string.Empty;
         _activeAlbumMbidRelease = string.Empty;
         ActiveAlbumCanOpenArtist = true;
-        ArtistAlbums.Clear();
         SortColumn = SortColumn.Default;
         SortAscending = true;
         NotifySortLabelsChanged();
         NotifyNavChanged();
+        if (switchingView)
+        {
+            BeginNavigationLoad($"Loading {playlist.Name}...");
+        }
         UpdateHeaderMeta();
         _ = RefreshTracksAsync();
     }
@@ -2190,6 +2305,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void SelectStats()
     {
         _navBackStack.Clear();
+        Interlocked.Increment(ref _tracksLoadSeq);
+        _tracksLoadCts?.Cancel();
+        IsLoadingLibraryContent = false;
+        IsRefreshingLibraryContent = false;
         ActiveDestinationKind = NavDestinationKind.Statistics;
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
@@ -2207,6 +2326,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void SelectSettings()
     {
         _navBackStack.Clear();
+        Interlocked.Increment(ref _tracksLoadSeq);
+        _tracksLoadCts?.Cancel();
+        IsLoadingLibraryContent = false;
+        IsRefreshingLibraryContent = false;
         ActiveDestinationKind = NavDestinationKind.Settings;
         ActiveArtistName = string.Empty;
         ActiveAlbumName = string.Empty;
@@ -2714,12 +2837,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _totalLibraryMatchingCount = 0;
         _totalLibraryMatchingDuration = 0;
         _libraryMatchingFormats = string.Empty;
+        _activeHeaderCoverKey = null;
+        IsLoadingLibraryContent = false;
+        IsRefreshingLibraryContent = false;
+        IsLoadingStats = false;
         CurrentTrack = null;
         IsPlaying = false;
         PositionSeconds = 0;
         SeekSliderValue = 0;
         DurationSeconds = 100;
         _navBackStack.Clear();
+        Tracks.Clear();
         LibraryArtists.Clear();
         LibraryAlbums.Clear();
         ArtistAlbums.Clear();

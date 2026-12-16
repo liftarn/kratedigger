@@ -236,6 +236,15 @@ public sealed class DatabaseService
         EnsureColumn(conn, "random_mix_selection", "pending_removal", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(conn, "playlists", "position", "INTEGER NOT NULL DEFAULT 0");
 
+        using (var idxCmd = conn.CreateCommand())
+        {
+            idxCmd.CommandText = @"
+                CREATE INDEX IF NOT EXISTS idx_tracks_artist_nocase ON tracks(artist COLLATE NOCASE, missing);
+                CREATE INDEX IF NOT EXISTS idx_tracks_album_nocase ON tracks(album COLLATE NOCASE, missing);
+                CREATE INDEX IF NOT EXISTS idx_tracks_album_artist_nocase ON tracks(album_artist COLLATE NOCASE, missing);";
+            idxCmd.ExecuteNonQuery();
+        }
+
         using var repairCmd = conn.CreateCommand();
         repairCmd.CommandText = @"
             UPDATE tracks
@@ -1270,12 +1279,17 @@ public sealed class DatabaseService
                 cmd.Parameters.AddWithValue("$q", $"%{searchQuery.Trim()}%");
             }
             cmd.CommandText = $@"
-                SELECT MAX(cover_art)
+                SELECT cover_art
                 FROM tracks
-                WHERE {whereClause}
-                GROUP BY LOWER(album)
-                ORDER BY album COLLATE NOCASE ASC
-                LIMIT 4";
+                WHERE id IN (
+                    SELECT MIN(id)
+                    FROM tracks
+                    WHERE {whereClause}
+                    GROUP BY LOWER(album)
+                    ORDER BY MIN(album) COLLATE NOCASE ASC
+                    LIMIT 4
+                )
+                ORDER BY album COLLATE NOCASE ASC";
         }
         else if (dest == NavDestinationKind.Album)
         {
@@ -1944,15 +1958,82 @@ public sealed class DatabaseService
     public List<AlbumBrowseItem> GetLibraryAlbums(string? searchQuery = null, string? artistFilter = null)
     {
         var allRows = new List<AlbumTrackMeta>();
+        var trimmedArtistFilter = artistFilter?.Trim();
         using var conn = OpenConnection();
-        using (var cmd = conn.CreateCommand())
+
+        List<string>? filteredAlbums = null;
+        if (!string.IsNullOrEmpty(trimmedArtistFilter))
         {
-            cmd.CommandText = @"
-                SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
-                       play_count, duration_sec, COALESCE(length(cover_art), 0)
+            filteredAlbums = new List<string>();
+            var seenAlbums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var albumCmd = conn.CreateCommand();
+            albumCmd.CommandText = @"
+                SELECT DISTINCT album
                 FROM tracks
                 WHERE missing = 0
-                ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+                  AND (artist = $artistFilter COLLATE NOCASE OR album_artist = $artistFilter COLLATE NOCASE)";
+            albumCmd.Parameters.AddWithValue("$artistFilter", trimmedArtistFilter);
+            using var ar = albumCmd.ExecuteReader();
+            while (ar.Read())
+            {
+                var albumName = ar.GetString(0);
+                if (!IsNonAlbumName(albumName) && seenAlbums.Add(albumName))
+                {
+                    filteredAlbums.Add(albumName);
+                }
+            }
+
+            if (filteredAlbums.Count == 0)
+            {
+                return [];
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            if (filteredAlbums is { Count: > 0 and <= 200 })
+            {
+                var paramNames = new List<string>(filteredAlbums.Count);
+                for (int i = 0; i < filteredAlbums.Count; i++)
+                {
+                    var pName = $"$alb{i}";
+                    paramNames.Add(pName);
+                    cmd.Parameters.AddWithValue(pName, filteredAlbums[i]);
+                }
+
+                cmd.CommandText = $@"
+                    SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                           play_count, duration_sec, COALESCE(length(cover_art), 0)
+                    FROM tracks
+                    WHERE missing = 0 AND album COLLATE NOCASE IN ({string.Join(",", paramNames)})
+                    ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            }
+            else if (!string.IsNullOrEmpty(trimmedArtistFilter))
+            {
+                cmd.Parameters.AddWithValue("$artistFilter", trimmedArtistFilter);
+                cmd.CommandText = @"
+                    SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                           play_count, duration_sec, COALESCE(length(cover_art), 0)
+                    FROM tracks
+                    WHERE missing = 0
+                      AND album COLLATE NOCASE IN (
+                          SELECT DISTINCT album
+                          FROM tracks
+                          WHERE missing = 0
+                            AND (artist = $artistFilter COLLATE NOCASE OR album_artist = $artistFilter COLLATE NOCASE)
+                      )
+                    ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            }
+            else
+            {
+                cmd.CommandText = @"
+                    SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                           play_count, duration_sec, COALESCE(length(cover_art), 0)
+                    FROM tracks
+                    WHERE missing = 0
+                    ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            }
+
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -1974,7 +2055,6 @@ public sealed class DatabaseService
             }
         }
 
-        var trimmedArtistFilter = artistFilter?.Trim();
         var trimmedQuery = searchQuery?.Trim();
         var list = new List<AlbumBrowseItem>();
 
@@ -2707,15 +2787,83 @@ public sealed class DatabaseService
         List<AlbumStatItem> target,
         Dictionary<long, int>? periodPlaysByTrackId)
     {
+        var candidateAlbums = new List<string>();
+        var seenAlbums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        using (var albumCmd = conn.CreateCommand())
+        {
+            if (periodPlaysByTrackId is null)
+            {
+                albumCmd.CommandText = @"
+                    SELECT DISTINCT album
+                    FROM tracks
+                    WHERE missing = 0 AND play_count > 0";
+            }
+            else
+            {
+                if (periodPlaysByTrackId.Count == 0) return;
+                var idListSql = string.Join(",", periodPlaysByTrackId.Keys);
+                albumCmd.CommandText = $@"
+                    SELECT DISTINCT album
+                    FROM tracks
+                    WHERE missing = 0 AND id IN ({idListSql})";
+            }
+
+            using var ar = albumCmd.ExecuteReader();
+            while (ar.Read())
+            {
+                var albumName = ar.GetString(0);
+                if (!IsNonAlbumName(albumName) && seenAlbums.Add(albumName))
+                {
+                    candidateAlbums.Add(albumName);
+                }
+            }
+        }
+
+        if (candidateAlbums.Count == 0) return;
+
         var allRows = new List<AlbumTrackMeta>();
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = @"
-                SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
-                       play_count, COALESCE(length(cover_art), 0)
-                FROM tracks
-                WHERE missing = 0
-                ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            if (candidateAlbums.Count <= 250)
+            {
+                var paramNames = new List<string>(candidateAlbums.Count);
+                for (int i = 0; i < candidateAlbums.Count; i++)
+                {
+                    var pName = $"$calb{i}";
+                    paramNames.Add(pName);
+                    cmd.Parameters.AddWithValue(pName, candidateAlbums[i]);
+                }
+
+                cmd.CommandText = $@"
+                    SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                           play_count, COALESCE(length(cover_art), 0)
+                    FROM tracks
+                    WHERE missing = 0 AND album COLLATE NOCASE IN ({string.Join(",", paramNames)})
+                    ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            }
+            else if (periodPlaysByTrackId is null)
+            {
+                cmd.CommandText = @"
+                    SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                           play_count, COALESCE(length(cover_art), 0)
+                    FROM tracks
+                    WHERE missing = 0
+                      AND album COLLATE NOCASE IN (SELECT DISTINCT album FROM tracks WHERE missing = 0 AND play_count > 0)
+                    ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            }
+            else
+            {
+                var idListSql = string.Join(",", periodPlaysByTrackId.Keys);
+                cmd.CommandText = $@"
+                    SELECT id, album, artist, COALESCE(album_artist, ''), COALESCE(mbid_release, ''), file_path,
+                           play_count, COALESCE(length(cover_art), 0)
+                    FROM tracks
+                    WHERE missing = 0
+                      AND album COLLATE NOCASE IN (SELECT DISTINCT album FROM tracks WHERE missing = 0 AND id IN ({idListSql}))
+                    ORDER BY COALESCE(track_number, 9999) ASC, id ASC";
+            }
+
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {

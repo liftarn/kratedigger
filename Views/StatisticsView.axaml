@@ -18,32 +18,42 @@
                      Foreground="{DynamicResource TextMutedBrush}" />
         </StackPanel>
 
-        <Border Grid.Column="1"
-                VerticalAlignment="Bottom"
-                Background="{DynamicResource TabBarBgBrush}"
-                BorderBrush="{DynamicResource HairlineBrush}"
-                BorderThickness="1"
-                CornerRadius="10"
-                Padding="4">
-          <StackPanel Orientation="Horizontal" Spacing="4">
-            <Button Classes="tab-pill" Classes.active="{Binding IsWeeklyPeriod}"
-                    Content="Weekly"
-                    Command="{Binding SelectStatsPeriodCommand}"
-                    CommandParameter="{x:Static models:StatsPeriod.Weekly}" />
-            <Button Classes="tab-pill" Classes.active="{Binding IsMonthlyPeriod}"
-                    Content="Monthly"
-                    Command="{Binding SelectStatsPeriodCommand}"
-                    CommandParameter="{x:Static models:StatsPeriod.Monthly}" />
-            <Button Classes="tab-pill" Classes.active="{Binding IsYearlyPeriod}"
-                    Content="Yearly"
-                    Command="{Binding SelectStatsPeriodCommand}"
-                    CommandParameter="{x:Static models:StatsPeriod.Yearly}" />
-            <Button Classes="tab-pill" Classes.active="{Binding IsTotalPeriod}"
-                    Content="Total"
-                    Command="{Binding SelectStatsPeriodCommand}"
-                    CommandParameter="{x:Static models:StatsPeriod.Total}" />
-          </StackPanel>
-        </Border>
+        <StackPanel Grid.Column="1"
+                    Orientation="Horizontal"
+                    Spacing="12"
+                    VerticalAlignment="Bottom">
+          <PathIcon Classes="spinner"
+                    Width="15" Height="15"
+                    VerticalAlignment="Center"
+                    IsVisible="{Binding IsLoadingStats}"
+                    Foreground="{DynamicResource AccentTextBrush}"
+                    Data="M12,4V2A10,10 0 0,0 2,12H4A8,8 0 0,1 12,4Z" />
+
+          <Border Background="{DynamicResource TabBarBgBrush}"
+                  BorderBrush="{DynamicResource HairlineBrush}"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="4">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <Button Classes="tab-pill" Classes.active="{Binding IsWeeklyPeriod}"
+                      Content="Weekly"
+                      Command="{Binding SelectStatsPeriodCommand}"
+                      CommandParameter="{x:Static models:StatsPeriod.Weekly}" />
+              <Button Classes="tab-pill" Classes.active="{Binding IsMonthlyPeriod}"
+                      Content="Monthly"
+                      Command="{Binding SelectStatsPeriodCommand}"
+                      CommandParameter="{x:Static models:StatsPeriod.Monthly}" />
+              <Button Classes="tab-pill" Classes.active="{Binding IsYearlyPeriod}"
+                      Content="Yearly"
+                      Command="{Binding SelectStatsPeriodCommand}"
+                      CommandParameter="{x:Static models:StatsPeriod.Yearly}" />
+              <Button Classes="tab-pill" Classes.active="{Binding IsTotalPeriod}"
+                      Content="Total"
+                      Command="{Binding SelectStatsPeriodCommand}"
+                      CommandParameter="{x:Static models:StatsPeriod.Total}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
       </Grid>
 
       <!-- 4-Column Metric Strip -->
