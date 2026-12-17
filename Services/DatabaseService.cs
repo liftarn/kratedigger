@@ -241,7 +241,9 @@ public sealed class DatabaseService
             idxCmd.CommandText = @"
                 CREATE INDEX IF NOT EXISTS idx_tracks_artist_nocase ON tracks(artist COLLATE NOCASE, missing);
                 CREATE INDEX IF NOT EXISTS idx_tracks_album_nocase ON tracks(album COLLATE NOCASE, missing);
-                CREATE INDEX IF NOT EXISTS idx_tracks_album_artist_nocase ON tracks(album_artist COLLATE NOCASE, missing);";
+                CREATE INDEX IF NOT EXISTS idx_tracks_album_artist_nocase ON tracks(album_artist COLLATE NOCASE, missing);
+                CREATE INDEX IF NOT EXISTS idx_tracks_missing_indexed_id ON tracks(missing, indexed_at DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_tracks_missing_last_played_desc ON tracks(missing, last_played_at DESC);";
             idxCmd.ExecuteNonQuery();
         }
 
@@ -1406,12 +1408,13 @@ public sealed class DatabaseService
             cmd.CommandText = $@"
                 SELECT t.cover_art
                 FROM (
-                    SELECT *
+                    SELECT id
                     FROM tracks
                     WHERE {innerWhere}
                     ORDER BY {innerOrder}
                     LIMIT 20
-                ) t
+                ) top_ids
+                JOIN tracks t ON t.id = top_ids.id
                 LEFT JOIN smart_playlist_order spo ON spo.playlist_key = $skey AND spo.track_id = t.id
                 WHERE {outerWhere}
                 ORDER BY CASE WHEN spo.position IS NOT NULL THEN 0 ELSE 1 END ASC, spo.position ASC, {fallbackOrder}
@@ -1651,13 +1654,14 @@ public sealed class DatabaseService
                        t.is_liked, t.play_count, t.last_played_at, t.missing,
                        t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
                 FROM (
-                    SELECT *
+                    SELECT id
                     FROM tracks
                     WHERE missing = 0
                       AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'newest_tracks')
                     ORDER BY indexed_at DESC, id DESC
                     LIMIT 20
-                ) t
+                ) top_ids
+                JOIN tracks t ON t.id = top_ids.id
                 LEFT JOIN smart_playlist_order spo ON spo.playlist_key = 'newest_tracks' AND spo.track_id = t.id
                 WHERE {ntWhere}
                 ORDER BY {ntOrder}";
@@ -1687,14 +1691,15 @@ public sealed class DatabaseService
                        t.is_liked, t.play_count, t.last_played_at, t.missing,
                        t.mbid_recording, t.mbid_release, t.mbid_artist, COALESCE(t.needs_enrichment, 0)
                 FROM (
-                    SELECT *
+                    SELECT id
                     FROM tracks
                     WHERE missing = 0
                       AND last_played_at IS NOT NULL
                       AND id NOT IN (SELECT track_id FROM smart_temp_exclusions WHERE playlist_key = 'recently_played')
                     ORDER BY last_played_at DESC
                     LIMIT 20
-                ) t
+                ) top_ids
+                JOIN tracks t ON t.id = top_ids.id
                 LEFT JOIN smart_playlist_order spo ON spo.playlist_key = 'recently_played' AND spo.track_id = t.id
                 WHERE {rpWhere}
                 ORDER BY {rpOrder}";
@@ -2754,31 +2759,6 @@ public sealed class DatabaseService
             }
         }
 
-        using (var evCmd = conn.CreateCommand())
-        {
-            evCmd.CommandText = @"
-                SELECT pe.id, t.title, t.artist, t.album, pe.played_at, t.file_path, t.mbid_release
-                FROM play_events pe
-                JOIN tracks t ON t.id = pe.track_id
-                ORDER BY pe.played_at DESC
-                LIMIT 30";
-            using var r = evCmd.ExecuteReader();
-            while (r.Read())
-            {
-                var mbRel = r.IsDBNull(6) ? null : r.GetString(6);
-                summary.RecentEvents.Add(new PlayEventItem
-                {
-                    Id = r.GetInt64(0),
-                    Title = r.GetString(1),
-                    Artist = r.GetString(2),
-                    Album = r.GetString(3),
-                    PlayedAt = TryParseDate(r, 4) ?? DateTimeOffset.UtcNow,
-                    FilePath = r.IsDBNull(5) ? string.Empty : r.GetString(5),
-                    MbidRelease = string.IsNullOrWhiteSpace(mbRel) ? null : mbRel
-                });
-            }
-        }
-
         return summary;
     }
 
@@ -3032,6 +3012,7 @@ public sealed class DatabaseService
             SELECT id, provider, track_id, artist, title, album, duration_sec, listened_at, status, error_message, attempts,
                    mbid_recording, mbid_release, mbid_artist
             FROM scrobble_queue
+            WHERE status != 'sent'
             ORDER BY id DESC
             LIMIT $lim";
         cmd.Parameters.AddWithValue("$lim", limit);

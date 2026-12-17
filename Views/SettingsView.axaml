@@ -240,11 +240,12 @@
                 <StackPanel Spacing="12">
                   <!-- Card Header -->
                   <Grid ColumnDefinitions="*,Auto">
-                    <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,8,0">
-                      <TextBlock Text="{Binding DisplayName}" FontSize="16" FontWeight="SemiBold" />
-                      <TextBlock Text="{Binding EndpointHint}" FontSize="11" FontFamily="Monospace"
-                                 Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding DisplayName}"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               Margin="0,0,8,0" />
                     <ToggleSwitch Grid.Column="1"
                                   IsChecked="{Binding Enabled, Mode=TwoWay}"
                                   OnContent=""
@@ -275,6 +276,8 @@
                     </Grid>
                   </Border>
 
+                  <!-- Disconnected Setup / Connect Flows -->
+                  <StackPanel IsVisible="{Binding NotConnected}" Spacing="10">
                   <!-- ListenBrainz Fields -->
                   <StackPanel IsVisible="{Binding IsListenBrainz}" Spacing="10">
                     <StackPanel Spacing="4">
@@ -481,6 +484,7 @@
                       </StackPanel>
                     </Expander>
                   </StackPanel>
+                  </StackPanel>
 
                   <!-- Inline Status Banner -->
                   <Border IsVisible="{Binding StatusIsOk}"
@@ -508,8 +512,9 @@
         </ItemsControl>
       </StackPanel>
 
-      <!-- Scrobble Queue & Submission Log -->
-      <Border Background="{DynamicResource CardBgBrush}"
+      <!-- Scrobble Queue -->
+      <Border IsVisible="{Binding HasScrobbleQueue}"
+              Background="{DynamicResource CardBgBrush}"
               BorderBrush="{DynamicResource HairlineBrush}"
               BorderThickness="1"
               CornerRadius="16"
@@ -518,8 +523,8 @@
           <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="24,16">
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Grid.Column="0" Spacing="2">
-                <TextBlock Text="Scrobble Queue &amp; Submission Log" FontSize="16" FontWeight="SemiBold" />
-                <TextBlock Text="Tracks that reach playback threshold are persisted and delivered to enabled services."
+                <TextBlock Text="Scrobble Queue" FontSize="16" FontWeight="SemiBold" />
+                <TextBlock Text="Tracks waiting to be sent or retried when enabled scrobbling services are reachable."
                            FontSize="12"
                            Foreground="{DynamicResource TextMutedBrush}" />
               </StackPanel>
@@ -532,13 +537,7 @@
             </Grid>
           </Border>
 
-          <TextBlock IsVisible="{Binding NoScrobbleQueue}"
-                     Text="No scrobble events recorded yet. Play any track past its threshold to generate submissions."
-                     FontSize="13"
-                     Foreground="{DynamicResource TextMutedBrush}"
-                     Margin="24,24" />
-
-          <StackPanel IsVisible="{Binding HasScrobbleQueue}">
+          <StackPanel>
             <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="24,10">
               <Grid ColumnDefinitions="105,*,140,95,180">
                 <TextBlock Grid.Column="0" Text="SERVICE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />

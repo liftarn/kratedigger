@@ -157,13 +157,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(ShowEmptyNoFolder))]
     [NotifyPropertyChangedFor(nameof(ShowEmptyNoMatches))]
     [NotifyPropertyChangedFor(nameof(ShowInlineToolbarSpinner))]
-    private bool _isLoadingLibraryContent;
+    private bool _isLoadingLibraryContent = true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowInlineToolbarSpinner))]
     private bool _isRefreshingLibraryContent;
 
-    [ObservableProperty] private string _loadingLibraryMessage = "Loading...";
+    [ObservableProperty] private string _loadingLibraryMessage = "Loading library...";
 
     // Directory & Scanning
     [ObservableProperty] private string _indexedDirectory = string.Empty;
@@ -187,7 +187,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _headerKicker = "Local Music Library";
     [ObservableProperty] private string _headerTitle = "All Tracks";
     [ObservableProperty] private string _headerDescription = string.Empty;
-    [ObservableProperty] private string _libraryMetadataSummary = string.Empty;
+    [ObservableProperty] private string _libraryMetadataSummary = "Loading library...";
     [ObservableProperty] private Bitmap? _headerCover1;
     [ObservableProperty] private Bitmap? _headerCover2;
     [ObservableProperty] private Bitmap? _headerCover3;
@@ -237,7 +237,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public ObservableCollection<ArtistStatItem> TopArtists { get; } = [];
     public ObservableCollection<AlbumStatItem> TopAlbums { get; } = [];
     public ObservableCollection<TrackItem> TopTracks { get; } = [];
-    public ObservableCollection<PlayEventItem> RecentEvents { get; } = [];
     public ObservableCollection<ScrobbleProviderCardState> ScrobbleProviders { get; } = [];
     public ObservableCollection<ScrobbleQueueEntry> ScrobbleQueue { get; } = [];
 
@@ -335,11 +334,69 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool HasIndexedDirectory => !string.IsNullOrWhiteSpace(IndexedDirectory);
     public bool ShowEmptyNoFolder => !HasCurrentTabContent && !IsLoadingLibraryContent && !HasIndexedDirectory;
     public bool ShowEmptyNoMatches => !HasCurrentTabContent && !IsLoadingLibraryContent && HasIndexedDirectory && !IsScanning;
-    public string EmptyStateTitle => ShowArtistsGrid
-        ? "No matching artists in your library"
-        : ShowAlbumsGrid
-            ? "No matching albums in your library"
-            : "No matching tracks in this view";
+    public string EmptyStateTitle
+    {
+        get
+        {
+            var hasSearch = !string.IsNullOrWhiteSpace(SearchQuery);
+            if (hasSearch)
+            {
+                return ShowArtistsGrid
+                    ? "No matching artists in your library"
+                    : ShowAlbumsGrid
+                        ? "No matching albums in your library"
+                        : "No matching tracks in this view";
+            }
+
+            if (ShowArtistsGrid) return "No artists in your library yet";
+            if (ShowAlbumsGrid) return "No albums in your library yet";
+            if (IsUserPlaylistView) return "This playlist is empty";
+            if (ActiveDestinationKind == NavDestinationKind.SmartPlaylist)
+            {
+                return ActiveSmartPlaylist switch
+                {
+                    SmartPlaylistType.LovedTracks => "No loved tracks yet",
+                    SmartPlaylistType.RecentlyPlayed => "No recently played tracks yet",
+                    SmartPlaylistType.ForgottenTracks => "No forgotten tracks yet",
+                    SmartPlaylistType.NeverPlayed => "No unplayed tracks left",
+                    _ => "No tracks in this view yet"
+                };
+            }
+            return "No tracks in this view yet";
+        }
+    }
+
+    public string EmptyStateSubtitle
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(SearchQuery))
+            {
+                return "Try clearing or adjusting your search filter.";
+            }
+
+            if (ShowArtistsGrid || ShowAlbumsGrid)
+            {
+                return "Scan your music folder in Settings to index your audio files.";
+            }
+            if (IsUserPlaylistView)
+            {
+                return "Add tracks from your library using the track menu to build this playlist.";
+            }
+            if (ActiveDestinationKind == NavDestinationKind.SmartPlaylist)
+            {
+                return ActiveSmartPlaylist switch
+                {
+                    SmartPlaylistType.LovedTracks => "Click the heart icon on any track to love it and add it here.",
+                    SmartPlaylistType.RecentlyPlayed => "Play tracks from your library and they will show up here automatically.",
+                    SmartPlaylistType.ForgottenTracks => "Tracks you have played before will appear here once they have gone unplayed for a while.",
+                    SmartPlaylistType.NeverPlayed => "Every indexed track in your library has been played at least once.",
+                    _ => "Try scanning your folder in Settings for new audio files."
+                };
+            }
+            return "Try scanning your folder in Settings for new audio files.";
+        }
+    }
     public string IndexedDirectoryDisplay => HasIndexedDirectory ? IndexedDirectory : "No directory selected";
     public string LastSyncedDisplay =>
         DateTimeOffset.TryParse(LastIndexedAtRaw, out var dt)
@@ -384,12 +441,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool NoTopAlbums => TopAlbums.Count == 0;
     public bool HasTopTracks => TopTracks.Count > 0;
     public bool NoTopTracks => TopTracks.Count == 0;
-    public bool HasRecentEvents => RecentEvents.Count > 0;
-    public bool NoRecentEvents => RecentEvents.Count == 0;
 
     // Scrobble Queue Helpers
     public bool HasScrobbleQueue => ScrobbleQueue.Count > 0;
-    public bool NoScrobbleQueue => ScrobbleQueue.Count == 0;
     public bool CanRetryScrobbles => !IsRetryingScrobbles && PendingOrFailedScrobbleCount > 0;
     public string RetryButtonLabel => $"Retry Queued ({PendingOrFailedScrobbleCount})";
 
@@ -658,14 +712,22 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 _suppressStartupSave = false;
             }
 
-            _totalLibraryMatchingCount = startup.summary.TotalCount;
-            _totalLibraryMatchingDuration = startup.summary.TotalDurationSeconds;
-            _libraryMatchingFormats = startup.summary.FormatsSummary;
-
             PopulateScrobbleProviders(startup.providers, startup.queue);
             ApplyCounts(startup.counts);
             ApplyPlaylists(startup.playlists);
-            ApplyTracks(startup.tracks, incremental: false);
+
+            if (Interlocked.Read(ref _tracksLoadSeq) == 0 &&
+                ActiveDestinationKind == NavDestinationKind.Library &&
+                ActiveLibraryTab == LibraryBrowseTab.Tracks &&
+                string.Equals(SearchQuery, search, StringComparison.Ordinal))
+            {
+                _totalLibraryMatchingCount = startup.summary.TotalCount;
+                _totalLibraryMatchingDuration = startup.summary.TotalDurationSeconds;
+                _libraryMatchingFormats = startup.summary.FormatsSummary;
+                IsLoadingLibraryContent = false;
+                IsRefreshingLibraryContent = false;
+                ApplyTracks(startup.tracks, incremental: false);
+            }
 
             if (startup.pendingEnrich > 0)
             {
@@ -682,6 +744,16 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Program.LogStartupError("InitializeAsync", ex);
             ShowToast($"Startup load error: {ex.Message}", error: true);
+        }
+        finally
+        {
+            if (!_disposed && Interlocked.Read(ref _tracksLoadSeq) == 0 && IsLoadingLibraryContent)
+            {
+                IsLoadingLibraryContent = false;
+                IsRefreshingLibraryContent = false;
+                UpdateHeaderMeta();
+                NotifyContentVisibilityChanged();
+            }
         }
     }
 
@@ -709,10 +781,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ApplyScrobbleQueue(List<ScrobbleQueueEntry> entries)
     {
         ScrobbleQueue.Clear();
-        foreach (var e in entries) ScrobbleQueue.Add(e);
-        PendingOrFailedScrobbleCount = entries.Count(q => q.Status != "sent");
+        foreach (var e in entries)
+        {
+            if (!string.Equals(e.Status, "sent", StringComparison.OrdinalIgnoreCase))
+            {
+                ScrobbleQueue.Add(e);
+            }
+        }
+        PendingOrFailedScrobbleCount = ScrobbleQueue.Count;
         OnPropertyChanged(nameof(HasScrobbleQueue));
-        OnPropertyChanged(nameof(NoScrobbleQueue));
         OnPropertyChanged(nameof(CanRetryScrobbles));
         OnPropertyChanged(nameof(RetryButtonLabel));
     }
@@ -1168,6 +1245,14 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             // Superseded by newer navigation, search, or sort action
         }
+        catch (Exception ex)
+        {
+            Program.LogStartupError("RefreshTracksAsync", ex);
+            if (seq == Interlocked.Read(ref _tracksLoadSeq) && !_disposed)
+            {
+                ShowToast($"Could not load tracks: {ex.Message}", error: true);
+            }
+        }
         finally
         {
             if (seq == Interlocked.Read(ref _tracksLoadSeq) && !_disposed)
@@ -1244,6 +1329,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowEmptyNoFolder));
         OnPropertyChanged(nameof(ShowEmptyNoMatches));
         OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateSubtitle));
         OnPropertyChanged(nameof(ShowTracksPanel));
         OnPropertyChanged(nameof(ShowArtistsPanel));
         OnPropertyChanged(nameof(ShowAlbumsPanel));
@@ -1695,9 +1781,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 TopTracks.Add(t);
             }
 
-            RecentEvents.Clear();
-            foreach (var ev in stats.RecentEvents) RecentEvents.Add(ev);
-
             OnPropertyChanged(nameof(StatsPeriodLabel));
             OnPropertyChanged(nameof(StatsTracksCaption));
             OnPropertyChanged(nameof(HasTopArtists));
@@ -1706,8 +1789,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(NoTopAlbums));
             OnPropertyChanged(nameof(HasTopTracks));
             OnPropertyChanged(nameof(NoTopTracks));
-            OnPropertyChanged(nameof(HasRecentEvents));
-            OnPropertyChanged(nameof(NoRecentEvents));
         }
         catch (OperationCanceledException)
         {
@@ -1761,6 +1842,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowEmptyNoFolder));
         OnPropertyChanged(nameof(ShowEmptyNoMatches));
         OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateSubtitle));
         OnPropertyChanged(nameof(ShowLibraryFooter));
         OnPropertyChanged(nameof(ShowLibraryMetadata));
         OnPropertyChanged(nameof(ShowAlbumArtistLink));
@@ -1829,6 +1911,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnSearchQueryChanged(string value)
     {
+        OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateSubtitle));
         if (_suppressSearchRefresh) return;
         _libraryLimit = LibraryPageSize;
         _ = DebouncedSearchRefreshAsync();

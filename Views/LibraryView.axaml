@@ -326,7 +326,7 @@
                      FontSize="17"
                      FontWeight="SemiBold"
                      HorizontalAlignment="Center" />
-          <TextBlock Text="Try clearing your search filter or scanning your folder in Settings for new audio files."
+          <TextBlock Text="{Binding EmptyStateSubtitle}"
                      FontSize="13"
                      Foreground="{DynamicResource TextMutedBrush}"
                      TextWrapping="Wrap"

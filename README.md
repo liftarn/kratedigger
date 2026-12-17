@@ -10,7 +10,7 @@
 
 - **Directory-Indexed Library**: Point Kratedigger at a local music folder to index tags, embedded artwork, MusicBrainz IDs, sample rates, and bit depths—with automatic startup scanning, filesystem watching, and Clementine database import.
 - **Smart & Custom Playlists**: Live smart views for **Never Played**, **Newest Tracks**, **Forgotten Tracks**, **Recently Played**, **Loved Tracks**, and **Random Mix**, alongside custom playlists with drag-and-drop track, playlist, and play queue reordering.
-- **Listening Statistics**: Local SQLite persistence for play counts and `last_played_at` timestamps powering Weekly, Monthly, Yearly, and All-Time Top 10 Artists, Albums, Tracks, and Recent Play Logs.
+- **Listening Statistics**: Local SQLite persistence for play counts and `last_played_at` timestamps powering Weekly, Monthly, Yearly, and All-Time Top 10 Artists, Albums, and Tracks.
 - **Multi-Service Scrobbling**: Built-in **Last.fm**, **Libre.fm**, and **ListenBrainz** integration with real-time Now Playing updates, queued scrobble delivery, and love/unlove sync.
 - **Appearance**: Switchable **Light**, **Dark**, and **System** theme support.
 

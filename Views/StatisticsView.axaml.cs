@@ -95,24 +95,6 @@ public partial class StatisticsView : UserControl
         }
     }
 
-    private void OnPlayEventArtistClicked(object? sender, RoutedEventArgs e)
-    {
-        if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is Control { Tag: PlayEventItem ev })
-        {
-            vm.OpenArtist(ev.Artist);
-        }
-    }
-
-    private void OnPlayEventAlbumClicked(object? sender, RoutedEventArgs e)
-    {
-        if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is Control { Tag: PlayEventItem ev })
-        {
-            vm.OpenAlbum(ev.Album, ev.Artist, ev.FilePath, ev.MbidRelease);
-        }
-    }
-
     private void OnOpenTrackDirectoryClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;

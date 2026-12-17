@@ -771,19 +771,6 @@ public sealed partial class AlbumBrowseItem : ObservableObject
     public bool NoCoverBitmap => CoverBitmap is null;
 }
 
-public sealed class PlayEventItem
-{
-    public long Id { get; set; }
-    public string Title { get; set; } = string.Empty;
-    public string Artist { get; set; } = string.Empty;
-    public string Album { get; set; } = string.Empty;
-    public string FilePath { get; set; } = string.Empty;
-    public string? MbidRelease { get; set; }
-    public DateTimeOffset PlayedAt { get; set; }
-    public string Subtitle => $"{Artist} · {Album}";
-    public string FormattedPlayedAt => FormatHelpers.FormatExactTimestamp(PlayedAt);
-}
-
 public sealed record AlbumTracksResult(
     List<TrackItem> Tracks,
     string DisplayArtist,
@@ -802,7 +789,6 @@ public sealed class LibraryStatsSummary
     public List<ArtistStatItem> TopArtists { get; set; } = [];
     public List<AlbumStatItem> TopAlbums { get; set; } = [];
     public List<TrackItem> TopTracks { get; set; } = [];
-    public List<PlayEventItem> RecentEvents { get; set; } = [];
 }
 
 public sealed class ScrobbleProviderConfig
@@ -826,13 +812,6 @@ public sealed partial class ScrobbleProviderCardState : ObservableObject
     public bool IsScrobbleApi => Kind != ScrobbleProviderKind.ListenBrainz;
     public bool IsLastFm => Kind == ScrobbleProviderKind.LastFm;
     public bool IsLibreFm => Kind == ScrobbleProviderKind.LibreFm;
-
-    public string EndpointHint => Kind switch
-    {
-        ScrobbleProviderKind.ListenBrainz => "api.listenbrainz.org/1/submit-listens",
-        ScrobbleProviderKind.LibreFm => "libre.fm/2.0/ (GNU FM)",
-        _ => "ws.audioscrobbler.com/2.0/"
-    };
 
     [ObservableProperty] private bool _enabled;
     [ObservableProperty] private string _username = string.Empty;

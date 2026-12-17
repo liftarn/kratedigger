@@ -322,55 +322,6 @@
         </Border>
       </Grid>
 
-      <!-- Recent Play Log -->
-      <Border Background="{DynamicResource CardBgBrush}"
-              BorderBrush="{DynamicResource HairlineBrush}"
-              BorderThickness="1"
-              CornerRadius="16"
-              ClipToBounds="True">
-        <StackPanel>
-          <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,14">
-            <TextBlock Text="Recent Play Log" FontSize="15" FontWeight="SemiBold" />
-          </Border>
-
-          <TextBlock IsVisible="{Binding NoRecentEvents}"
-                     Text="Completed listens will be logged here with exact timestamps."
-                     FontSize="13" Foreground="{DynamicResource TextMutedBrush}" Margin="20,24" />
-
-          <ItemsControl IsVisible="{Binding HasRecentEvents}" ItemsSource="{Binding RecentEvents}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="models:PlayEventItem">
-                <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource HairlineBrush}" Padding="20,10">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                      <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                      <Grid ColumnDefinitions="Auto,Auto,*">
-                        <Button Grid.Column="0"
-                                Classes="link-btn"
-                                Tag="{Binding}"
-                                Click="OnPlayEventArtistClicked"
-                                ToolTip.Tip="View artist">
-                          <TextBlock Text="{Binding Artist}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
-                        </Button>
-                        <TextBlock Grid.Column="1" Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                        <Button Grid.Column="2"
-                                Classes="link-btn"
-                                Tag="{Binding}"
-                                Click="OnPlayEventAlbumClicked"
-                                ToolTip.Tip="View album">
-                          <TextBlock Text="{Binding Album}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
-                        </Button>
-                      </Grid>
-                    </StackPanel>
-                    <TextBlock Grid.Column="1" Text="{Binding FormattedPlayedAt}" FontFamily="Monospace" FontSize="11.5"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </StackPanel>
-      </Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>
