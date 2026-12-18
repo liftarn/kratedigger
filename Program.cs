@@ -7,6 +7,8 @@ namespace KrateDigger;
 
 internal sealed class Program
 {
+    internal static event Action? ActivationRequested;
+
     internal static void LogStartupError(string context, Exception ex)
     {
         try
@@ -39,6 +41,14 @@ internal sealed class Program
             LogStartupError("UnobservedTaskException", e.Exception);
             e.SetObserved();
         };
+
+        using var singleInstance = Services.SingleInstanceGuard.TryAcquire();
+        if (singleInstance is null)
+        {
+            return;
+        }
+
+        singleInstance.ActivationRequested += () => ActivationRequested?.Invoke();
 
         try
         {

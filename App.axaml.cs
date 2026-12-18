@@ -35,7 +35,30 @@ public partial class App : Application
                     _ = vm.InitializeAsync();
                 };
                 desktop.MainWindow = window;
-                desktop.Exit += (_, _) => vm.Dispose();
+                Action onActivationRequested = () =>
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!window.IsVisible)
+                        {
+                            window.Show();
+                        }
+                        if (window.WindowState == WindowState.Minimized)
+                        {
+                            window.WindowState = WindowState.Normal;
+                        }
+                        window.Activate();
+                        var prevTopmost = window.Topmost;
+                        window.Topmost = true;
+                        window.Topmost = prevTopmost;
+                    });
+                };
+                Program.ActivationRequested += onActivationRequested;
+                desktop.Exit += (_, _) =>
+                {
+                    Program.ActivationRequested -= onActivationRequested;
+                    vm.Dispose();
+                };
             }
             catch (Exception ex)
             {
